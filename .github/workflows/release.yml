@@ -1,0 +1,44 @@
+# Releases BYOW's two packages, `byow` (the protocol SDK) and `byow-check` (the
+# conformance checker). npm trusts exactly this workflow, in this repository,
+# running in the `release` environment: no tokens.
+#
+# It STAGES both versions under the `next` tag: nothing reaches `npm install`
+# until a maintainer approves each one on npmjs.com with their passkey.
+# A release starts when a tag vX.Y.Z is pushed; both packages must carry it.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      # Staged publishing needs npm 11.15 or later; pin the exact CLI that stages.
+      - run: npm install -g npm@12.2.3
+      - name: The tag names both versions
+        run: |
+          sdk="$(node -p "require('./package.json').version")"
+          check="$(node -p "require('./check/package.json').version")"
+          if [ "v$sdk" != "$GITHUB_REF_NAME" ] || [ "v$check" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME must equal both versions (byow $sdk, byow-check $check)." >&2
+            exit 1
+          fi
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm test
+      # Provenance is attached automatically for a public repository.
+      - run: npm stage publish
+      - run: npm stage publish
+        working-directory: check

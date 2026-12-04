@@ -1,27 +1,61 @@
 {
   "name": "byow",
   "version": "0.2.0-draft.1",
-  "private": true,
   "description": "Bring Your Own Wallet: a wallet-agnostic connect protocol. One request format over three carriers (window, page, link), a site SDK, a wallet kit, a verifier and a reference mailbox. The conformance checker is the separate package byow-check.",
-  "keywords": ["byow", "wallet", "connect", "protocol", "xrpl", "xahau", "sign-in"],
+  "keywords": [
+    "byow",
+    "wallet",
+    "connect",
+    "protocol",
+    "xrpl",
+    "xahau",
+    "sign-in"
+  ],
   "type": "module",
   "license": "MIT",
   "author": "BYOW contributors",
-  "repository": { "type": "git", "url": "git+https://github.com/byow-protocol/byow.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/byow-protocol/byow.git"
+  },
   "homepage": "https://github.com/byow-protocol/byow#readme",
   "bugs": "https://github.com/byow-protocol/byow/issues",
   "engines": {
     "node": ">=20.19"
   },
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
-    "./wallet": { "types": "./dist/wallet/index.d.ts", "default": "./dist/wallet/index.js" },
-    "./link": { "types": "./dist/link.d.ts", "default": "./dist/link.js" },
-    "./mailbox": { "types": "./dist/mailbox.d.ts", "default": "./dist/mailbox.js" },
-    "./xrpl": { "types": "./dist/xrpl/profile.d.ts", "default": "./dist/xrpl/profile.js" },
-    "./xrpl/wallet": { "types": "./dist/xrpl/wallet.d.ts", "default": "./dist/xrpl/wallet.js" },
-    "./xrpl/signer": { "types": "./dist/xrpl/signer.d.ts", "default": "./dist/xrpl/signer.js" },
-    "./verify": { "types": "./dist/xrpl/verify.d.ts", "default": "./dist/xrpl/verify.js" },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./wallet": {
+      "types": "./dist/wallet/index.d.ts",
+      "default": "./dist/wallet/index.js"
+    },
+    "./link": {
+      "types": "./dist/link.d.ts",
+      "default": "./dist/link.js"
+    },
+    "./mailbox": {
+      "types": "./dist/mailbox.d.ts",
+      "default": "./dist/mailbox.js"
+    },
+    "./xrpl": {
+      "types": "./dist/xrpl/profile.d.ts",
+      "default": "./dist/xrpl/profile.js"
+    },
+    "./xrpl/wallet": {
+      "types": "./dist/xrpl/wallet.d.ts",
+      "default": "./dist/xrpl/wallet.js"
+    },
+    "./xrpl/signer": {
+      "types": "./dist/xrpl/signer.d.ts",
+      "default": "./dist/xrpl/signer.js"
+    },
+    "./verify": {
+      "types": "./dist/xrpl/verify.d.ts",
+      "default": "./dist/xrpl/verify.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -58,5 +92,9 @@
     "vitest": "4.1.10",
     "xahau-binary-codec": "2.3.1",
     "xrpl": "5.0.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "next"
   }
 }

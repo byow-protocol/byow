@@ -1,7 +1,6 @@
 {
   "name": "byow-check",
   "version": "0.2.0-draft.1",
-  "private": true,
   "description": "Does this wallet speak BYOW? Runs any wallet in a real browser against the BYOW spec: stable rule ids, a reason and a fix for each failure, JSON output, exit codes.",
   "keywords": [
     "byow",
@@ -38,5 +37,9 @@
   },
   "dependencies": {
     "playwright-core": "1.62.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "next"
   }
 }
