@@ -21,6 +21,11 @@ export function buildExamples(): void {
   execFileSync(process.execPath, [path.join(root, "scripts/build-examples.mjs")], { stdio: "inherit" });
 }
 
+/** byow-check is compiled before it runs from a checkout, as it is before it ships. */
+export function buildCheck(): void {
+  execFileSync(process.execPath, [path.join(root, "check/build.mjs")], { stdio: "inherit" });
+}
+
 const children: ChildProcess[] = [];
 export async function spawnServer(args: string[], url: string): Promise<void> {
   const c = spawn(process.execPath, args, { cwd: root, stdio: "ignore" });
@@ -43,6 +48,10 @@ export function listen(handler: http.RequestListener): Promise<{ port: number; c
     s.listen(0, "127.0.0.1", () => resolve({ port: (s.address() as net.AddressInfo).port, close: () => s.close() }));
   });
 }
+
+/** A page that is not a wallet at all, or a broken one. `body` is the whole document. */
+export const staticPage = (body: string, headers: Record<string, string> = {}) =>
+  listen((_req, res) => void res.writeHead(200, { "content-type": "text/html; charset=utf-8", ...headers }).end(body));
 
 /** A URL that 302s to another origin: a wallet that "moved". */
 export const redirector = (to: string) => listen((_req, res) => void res.writeHead(302, { location: to }).end());

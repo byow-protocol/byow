@@ -17,8 +17,8 @@ A dapp opens an arbitrary-URL "wallet". The wallet runs `opener.location = phish
 
 Conclusions:
 
-1. A popup opened to a user-supplied URL can replace the site's tab in every engine. This is a hazard Clasp never
-   faced, because its wallet URL is a constant.
+1. A popup opened to a user-supplied URL can replace the site's tab in every engine. This is a hazard a connect layer
+   for one wallet never faces, because its wallet URL is a constant.
 2. Opening from a same-origin iframe contains it in Chromium and WebKit. It does not in Firefox.
 3. The iframe does not need to exist before the click in any of the three engines.
 4. Firefox needs a transport with no opener (SPEC section 14).

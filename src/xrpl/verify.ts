@@ -4,29 +4,64 @@
 
 // Everything comes through `xrpl` itself, the one peer dependency: its sub-packages are not ours to import, and a
 // strict installer (pnpm, Yarn PnP) does not hoist them.
-import { decode, deriveAddress, encode, hashes, verifySignature } from "xrpl";
+//
+// A transaction is decoded with a codec. The default is xrpl.js's, which knows the XRP Ledger's definitions. For
+// Xahau's own transaction types, hand in a codec built with Xahau's definitions (`codec`, here and on
+// `xrplVerified`); signature, canonical form and the transaction ID are all checked through it.
+import { deriveAddress, hashes, verifyKeypairSignature } from "xrpl";
 import { ByowError, type Profile } from "../protocol.js";
+import { assertCodec, defaultCodec, type Codec, type CodecChoice } from "./codec.js";
 import { SIGN_IN_MEMO_TYPE_HEX, WALLET_FILLS, XRPL_CONNECT, XRPL_SIGN, xrpl, type ConnectResult, type SignResult } from "./profile.js";
+import { signedTxId } from "./sha512.js";
+
+export { defaultCodec, type Codec, type CodecChoice } from "./codec.js";
 
 const TF_FULLY_CANONICAL_SIG = 0x80000000;
 const LSF_DISABLE_MASTER = 0x00100000;
 
 type Tx = Record<string, unknown>;
 
-// xrpl's encode is typed for known transactions; ours are untrusted and checked field by field, so it takes any object.
-const encodeTx = (tx: Tx): string => encode(tx as unknown as Parameters<typeof encode>[0]);
-
 /** Decode a blob and insist it is the canonical serialization, so the hash we compute is the one the ledger uses. */
-function decodeCanonical(blob: string): Tx | string {
+function decodeCanonical(blob: string, codec: Codec): Tx | string {
   if (typeof blob !== "string" || blob.length > 400_000 || !/^[0-9A-Fa-f]+$/.test(blob) || blob.length % 2 !== 0) return "not hex";
   try {
-    const tx = decode(blob) as Tx;
+    const tx = codec.decode(blob) as Tx;
     // A blob with the same fields in another order decodes and verifies but hashes differently.
-    return encodeTx(tx) === blob.toUpperCase() ? tx : "not in canonical form";
+    return codec.encode(tx).toUpperCase() === blob.toUpperCase() ? tx : "not in canonical form";
   } catch {
     return "does not decode";
   }
 }
+
+/**
+ * When the site asked for a transaction type xrpl.js has never heard of, whatever then goes wrong is most likely the
+ * missing codec, not the wallet: say so. (Under xrpl.js's definitions a Xahau blob may read as another type altogether.)
+ */
+const typeHint = (requested: Tx, codec: Codec): string => {
+  if (codec !== defaultCodec || typeof requested.TransactionType !== "string") return "";
+  try {
+    codec.encode({ TransactionType: requested.TransactionType });
+    return "";
+  } catch {
+    return ` (${String(requested.TransactionType)} is not a type xrpl.js knows: a Xahau transaction needs a Xahau codec, pass { codec })`;
+  }
+};
+
+/** Why a transaction blob could not be read, with the one hint that matters when xrpl.js's definitions were the ones used. */
+const unreadable = (what: string, why: string, codec: Codec): string =>
+  codec === defaultCodec && why === "does not decode"
+    ? `${what} does not decode with the XRP Ledger's definitions (a Xahau transaction needs a Xahau codec: pass { codec })`
+    : `${what} ${why}`;
+
+/** Does the signature in a decoded transaction verify against its own SigningPubKey? Throws when either is missing. */
+function signatureVerifies(tx: Tx, codec: Codec): boolean {
+  if (typeof tx.TxnSignature !== "string" || !tx.TxnSignature) throw new Error("Transaction is missing a signature, TxnSignature");
+  if (typeof tx.SigningPubKey !== "string" || !tx.SigningPubKey) throw new Error("Transaction is missing a public key, SigningPubKey");
+  return verifyKeypairSignature(codec.encodeForSigning(tx), tx.TxnSignature, tx.SigningPubKey);
+}
+
+/** The ID the ledger will give this signed blob. xrpl.js's own hasher for its own codec; a custom codec's blob is hashed as it stands. */
+const txId = (blob: string, codec: Codec): string => (codec === defaultCodec ? hashes.hashSignedTx(blob) : signedTxId(blob.toUpperCase()));
 
 const sameKeys = (o: object, keys: string[]) => Object.keys(o).length === keys.length && keys.every((k) => k in o);
 
@@ -63,6 +98,8 @@ export interface SignInExpectation {
   now?: number;
   /** How old a proof may be. Default 600 seconds. */
   maxAgeSeconds?: number;
+  /** The definitions to decode with. Default xrpl.js's. The sign-in transaction is plain enough that it is the same under Xahau's. */
+  codec?: Codec;
 }
 
 /**
@@ -72,7 +109,8 @@ export interface SignInExpectation {
  */
 export function verifySignIn(proof: string, want: SignInExpectation): SignInCheck {
   const no = (reason: string): SignInCheck => ({ ok: false, reason });
-  const tx = decodeCanonical(proof);
+  const codec = want.codec === undefined ? defaultCodec : assertCodec(want.codec);
+  const tx = decodeCanonical(proof, codec);
   if (typeof tx === "string") return no(`proof ${tx}`);
 
   // The template, exactly. Anything more or less is not a sign-in: it might be a transaction that does something.
@@ -106,7 +144,7 @@ export function verifySignIn(proof: string, want: SignInExpectation): SignInChec
   if (nowS - iat > (want.maxAgeSeconds ?? 600)) return no("proof is too old");
 
   try {
-    if (!verifySignature(proof)) return no("signature does not verify");
+    if (!signatureVerifies(tx, codec)) return no("signature does not verify");
     return { ok: true, address: tx.Account, publicKey: tx.SigningPubKey.toUpperCase(), masterKey: deriveAddress(tx.SigningPubKey) === tx.Account, iat };
   } catch {
     return no("signature check failed");
@@ -159,13 +197,14 @@ const flagBits = (v: unknown): number => ((Number(v ?? 0) >>> 0) & ~TF_FULLY_CAN
  * Whether the signing key may act for the account is the ledger's call: a transaction signed with the wrong
  * key simply fails there.
  */
-export function checkSignedTx(requested: Tx, txBlob: string, opts: { account?: string } = {}): TxCheck {
-  const no = (reason: string): TxCheck => ({ ok: false, reason });
-  const tx = decodeCanonical(txBlob);
-  if (typeof tx === "string") return no(`tx_blob ${tx}`);
+export function checkSignedTx(requested: Tx, txBlob: string, opts: { account?: string; codec?: Codec } = {}): TxCheck {
+  const codec = opts.codec === undefined ? defaultCodec : assertCodec(opts.codec);
+  const no = (reason: string): TxCheck => ({ ok: false, reason: reason + typeHint(requested, codec) });
+  const tx = decodeCanonical(txBlob, codec);
+  if (typeof tx === "string") return { ok: false, reason: unreadable("tx_blob", tx, codec) };
   if ("Signers" in tx) return no("multi-signed transactions are not supported by this check");
   try {
-    if (!verifySignature(txBlob)) return no("signature does not verify");
+    if (!signatureVerifies(tx, codec)) return no("signature does not verify");
   } catch {
     return no("signature check failed");
   }
@@ -185,15 +224,16 @@ export function checkSignedTx(requested: Tx, txBlob: string, opts: { account?: s
   }
   try {
     // Compared in serialized form, so an amount of "1.0" and one of "1" are the same value, and nothing else is.
-    if (encodeTx(merged) !== txBlob.toUpperCase()) {
+    if (codec.encode(merged).toUpperCase() !== txBlob.toUpperCase()) {
       const changed = Object.keys(requested).find((k) => k !== "Flags" && JSON.stringify(requested[k]) !== JSON.stringify(tx[k]));
+      // Under xrpl.js's definitions a Xahau blob can read as another type altogether (number 47): say where to look.
       return no(`the wallet changed ${changed ?? "a field"}`);
     }
   } catch {
     return no("the requested transaction does not encode");
   }
   if (typeof tx.LastLedgerSequence !== "number") return no("no LastLedgerSequence");
-  return { ok: true, hash: hashes.hashSignedTx(txBlob), tx, lastLedgerSequence: tx.LastLedgerSequence };
+  return { ok: true, hash: txId(txBlob, codec), tx, lastLedgerSequence: tx.LastLedgerSequence };
 }
 
 export interface PaymentExpectation {
@@ -205,6 +245,8 @@ export interface PaymentExpectation {
   destinationTag?: number;
   sourceTag?: number;
   maxFeeDrops?: bigint;
+  /** The definitions to decode with. Default xrpl.js's, which read every Payment, Xahau's included. */
+  codec?: Codec;
 }
 
 const normCur = (c: string) => (/^[0-9A-Fa-f]{40}$/.test(c) ? c.toUpperCase() : c); // hex codes are case-insensitive; 3-char codes are not
@@ -217,10 +259,11 @@ const norm = (v: string) => (v.includes(".") ? v.replace(/0+$/, "").replace(/\.$
  */
 export function checkSignedPayment(txBlob: string, want: PaymentExpectation): TxCheck {
   const no = (reason: string): TxCheck => ({ ok: false, reason });
-  const tx = decodeCanonical(txBlob);
-  if (typeof tx === "string") return no(`tx_blob ${tx}`);
+  const codec = want.codec === undefined ? defaultCodec : assertCodec(want.codec);
+  const tx = decodeCanonical(txBlob, codec);
+  if (typeof tx === "string") return no(unreadable("tx_blob", tx, codec));
   try {
-    if (!verifySignature(txBlob)) return no("signature does not verify");
+    if (!signatureVerifies(tx, codec)) return no("signature does not verify");
   } catch {
     return no("signature check failed");
   }
@@ -245,7 +288,7 @@ export function checkSignedPayment(txBlob: string, want: PaymentExpectation): Tx
     if (typeof tx.Fee !== "string" || !/^\d{1,17}$/.test(tx.Fee)) return no("no usable Fee");
     if (BigInt(tx.Fee) > want.maxFeeDrops) return no("fee too high");
   }
-  return { ok: true, hash: hashes.hashSignedTx(txBlob), tx, lastLedgerSequence: tx.LastLedgerSequence };
+  return { ok: true, hash: txId(txBlob, codec), tx, lastLedgerSequence: tx.LastLedgerSequence };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -256,10 +299,19 @@ export function checkSignedPayment(txBlob: string, want: PaymentExpectation): Tx
  * transaction must be the one that was asked for, and a sign-in proof must be for this origin and this nonce.
  * `origin` is the origin proofs must name: this page's, unless requests travel through a mailbox on another host.
  * A server that grants a session still verifies the proof itself; a page's word is not evidence to a server.
+ *
+ * `codec` is how Xahau's own transaction types are read (ClaimReward, SetHook, URITokenMint, ...): a codec built with
+ * Xahau's definitions, or a function that returns one for a chain id (undefined means xrpl.js's). A site that signs
+ * only Payments on Xahau needs none.
  */
-export function xrplVerified(opts: { origin?: string | readonly string[]; maxAgeSeconds?: number } = {}): Profile {
+export function xrplVerified(opts: { origin?: string | readonly string[]; maxAgeSeconds?: number; codec?: CodecChoice } = {}): Profile {
   const fail = (why: string): never => {
     throw new ByowError("invalid_response", `wallet answer failed verification: ${why}`);
+  };
+  if (typeof opts.codec !== "function" && opts.codec !== undefined) assertCodec(opts.codec);
+  const codecFor = (chain: string): Codec | undefined => {
+    const c = typeof opts.codec === "function" ? opts.codec(chain) : opts.codec;
+    return c === undefined ? undefined : assertCodec(c);
   };
   return {
     ...xrpl,
@@ -268,11 +320,13 @@ export function xrplVerified(opts: { origin?: string | readonly string[]; maxAge
         const r = xrpl.parseResult(method, result, params) as ConnectResult;
         // A proof nobody asked for is bound to no nonce of ours: drop it rather than hand on something unverified.
         if (params.challenge === undefined || r.proof === undefined) return { address: r.address, publicKey: r.publicKey };
+        const codec = codecFor(String(params.chain));
         const check = verifySignIn(r.proof, {
           origin: opts.origin ?? location.origin,
           chain: String(params.chain),
           challenge: String(params.challenge),
           ...(opts.maxAgeSeconds === undefined ? {} : { maxAgeSeconds: opts.maxAgeSeconds }),
+          ...(codec === undefined ? {} : { codec }),
         });
         if (!check.ok) return fail(check.reason);
         if (check.address !== r.address || check.publicKey !== r.publicKey) return fail("the proof is for a different account than the one returned");
@@ -281,7 +335,8 @@ export function xrplVerified(opts: { origin?: string | readonly string[]; maxAge
       if (method === XRPL_SIGN) {
         const r = xrpl.parseResult(method, result, params) as SignResult;
         const account = typeof params.account === "string" ? params.account : undefined;
-        const check = checkSignedTx(params.tx_json as Tx, r.tx_blob, account === undefined ? {} : { account });
+        const codec = codecFor(String(params.chain));
+        const check = checkSignedTx(params.tx_json as Tx, r.tx_blob, { ...(account === undefined ? {} : { account }), ...(codec === undefined ? {} : { codec }) });
         if (!check.ok) return fail(check.reason);
         if (check.hash !== r.hash) return fail("the hash returned is not the hash of the signed transaction");
         return r;

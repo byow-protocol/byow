@@ -16,6 +16,7 @@ import {
   describeTx,
   formatDrops,
   isValidClassicAddress,
+  networkIdFor,
   signInTransaction,
   txAddresses,
   validateConnectParams,
@@ -80,7 +81,7 @@ export interface XrplWalletOptions {
    * This wallet's signing policy, widened. Return rows for a transaction you can fully explain; undefined falls
    * back to the default whitelist (Payment and TrustSet). Throw unsupported_tx to refuse.
    */
-  describe?: (tx: Record<string, unknown>) => Row[] | undefined;
+  describe?: (tx: Record<string, unknown>, chain: string) => Row[] | undefined;
   /** The transaction types this wallet signs, for its manifest. Default: the default whitelist's. Set it when `describe` renders more. */
   transactions?: "*" | string[];
   /** Refuse to sign above this fee, whoever chose it. Default 100,000 drops (0.1 XRP, ~8,000x the base fee). */
@@ -124,7 +125,7 @@ export function xrplHandlers(o: XrplWalletOptions): { handlers: Record<string, H
 
     // Everything before the user approves must reveal nothing about this wallet to the site: not its address
     // (so the account check is AFTER approval), not whether it is funded (so network failures are generic).
-    const rows = o.describe?.(tx) ?? describeTx(tx);
+    const rows = o.describe?.(tx, p.chain) ?? describeTx(tx, p.chain);
     for (const a of [...txAddresses(tx), ...(p.account ? [p.account] : [])]) {
       if (!(await isValidClassicAddress(a))) throw new ByowError("bad_params", `${a.slice(0, 40)} is not a valid XRPL address (bad checksum)`);
     }
@@ -149,9 +150,14 @@ export function xrplHandlers(o: XrplWalletOptions): { handlers: Record<string, H
       if (full.Fee === undefined) full.Fee = fill.Fee;
       if (full.LastLedgerSequence === undefined) full.LastLedgerSequence = fill.LastLedgerSequence;
       if (full.NetworkID === undefined && fill.NetworkID !== undefined) {
-        if (!ok32(fill.NetworkID)) throw unprepared();
+        if (!ok32(fill.NetworkID) || (networkIdFor(p.chain) ?? fill.NetworkID) !== fill.NetworkID) throw unprepared();
         full.NetworkID = fill.NetworkID;
       }
+    }
+    // A chain whose network id is above 1024 needs it in the transaction, however much else the site filled in.
+    if (full.NetworkID === undefined) {
+      const id = networkIdFor(p.chain);
+      if (id !== undefined) full.NetworkID = id;
     }
     if (typeof full.Fee !== "string" || !/^\d{1,12}$/.test(full.Fee) || BigInt(full.Fee) > maxFee) {
       throw new ByowError("unsupported_tx", "The fee is above what this wallet will sign.");
@@ -165,7 +171,7 @@ export function xrplHandlers(o: XrplWalletOptions): { handlers: Record<string, H
       address: acct.address,
       ...(p.account ? { askedAccount: p.account } : {}),
       rows,
-      fee: formatDrops(full.Fee),
+      fee: formatDrops(full.Fee, p.chain),
       submit: willSubmit,
     });
     if (!approved) throw declined();

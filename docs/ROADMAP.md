@@ -52,7 +52,7 @@ Where connect standards get captured, and what closes each point here:
 |---|---|---|
 | The relay | WalletConnect's relay requires a project ID | A link names its own mailbox; the site hosts it or picks one, and pays for its own traffic |
 | The wallet list | xrpl-connect ships a fixed list of nine | The SDK ships none. A list is a file of URLs a site chooses |
-| API keys | Xaman's per-app key | None exist |
+| API keys | A wallet vendor's per-app key | None exist |
 | The spec | Vendor extensions that sites come to depend on | A small core that freezes; new behaviour is a new method name |
 | Attribution | Wallets and sites both want the `SourceTag` | The wallet adds only what the ledger needs; everything else is the site's |
 
@@ -72,81 +72,86 @@ In order. Each lands as a spec section, SDK and kit code, tests, and a checker l
 2. **Checker levels for the link and page carriers.** Today `byow-check` covers a wallet that is a website.
 3. **A real extension** using the page carrier, to prove the relay shape in SPEC 9.
 4. **The bridge to wallets that will not adopt BYOW.** The SDK accepts xrpl-connect's `WalletAdapter`
-   objects as wallets, so a site that switches keeps Xaman, Crossmark, GemWallet and Ledger and gains every
-   BYOW wallet. xrpl-connect as read on 2026-11-11 (v1.0, MIT): adapters are registered only when its manager
-   is constructed, and adding one is a nine-step fork-and-PR.
+   objects as wallets, so a site that switches keeps every wallet xrpl-connect already supports and gains
+   every BYOW wallet. xrpl-connect as read on 2026-11-11 (v1.0, MIT): adapters are registered only when its
+   manager is constructed, and adding one is a nine-step fork-and-PR. The other direction comes later: BYOW as
+   ONE generic adapter inside xrpl-connect, so that any BYOW wallet appears there with no per-wallet listing.
+   That asks little of this repo, only that the site SDK's surface (connect, sign, sign and submit, chain
+   ids) stays as small as an adapter's.
 5. **`inbox`** (SPEC 18): what lets a phone wallet keep push notifications on its own service.
 6. **A site endpoint for programs** (SPEC 18): sign-in for agents with no page and no QR.
 7. **Multi-signing and Batch co-signing** as new methods.
 8. **Same-tab return** on phones (SPEC 19.4).
 9. **The EVM profile** (SPEC 5.5).
-10. ~~**Clasp conforms**~~ **Built 2026-11-11** on Clasp's `byow` branch, live on claspwallet.com since
+10. ~~**A first production wallet conforms**~~ **Built 2026-11-11** (a passkey web wallet), live since
     2026-11-12: see section 4a.
 
-## 4a. The first real wallet: what Clasp's conformance showed
+## 4a. The first production wallet: what its conformance showed
 
-Clasp is a passkey wallet, live on mainnet, with its own connect wire and integrators that depend on it.
-It was made to speak BYOW in an afternoon, without this repo's wallet kit, and it passes `byow-check`'s
-19 no-human checks on Chromium, WebKit and Firefox. What that taught:
+The first production wallet is a passkey web wallet, live on mainnet, with its own connect wire and
+integrators that depend on it. It was made to speak BYOW in an afternoon, without this repo's wallet kit,
+and it passes `byow-check`'s 19 no-human checks on Chromium, WebKit and Firefox. What that taught:
 
-- **A real wallet adds BYOW beside what it has.** Clasp kept its own wire for its existing integrators and
+- **A real wallet adds BYOW beside what it has.** It kept its own wire for its existing integrators and
   for its EVM side, which BYOW cannot carry yet. One file translates a BYOW request into the wallet's own
   and back. That is the realistic adoption path for any wallet with users, and it cost about 250 lines.
-- **The kit is optional, the parsers are not.** Clasp has its own popup and review screens, so it did not
+- **The kit is optional, the parsers are not.** It has its own popup and review screens, so it did not
   use `createWalletServer`. It did reuse `src/protocol.ts` and `src/xrpl/profile.ts` as they are. Those two
   files are what a wallet with its own UI needs from this repo, and they are worth publishing on their own.
-- **"Never alters" bit immediately, as it should.** Clasp used to add `tfSetNoRipple` to every trust line a
+- **"Never alters" bit immediately, as it should.** The wallet used to add `tfSetNoRipple` to every trust line a
   site asked for. Over BYOW it refuses a trust line that does not carry the flag and says how to ask.
-- **A wallet that waits for validation fits.** Clasp submits and waits for the ledger before it answers. It
+- **A wallet that waits for validation fits.** It submits and waits for the ledger before it answers. It
   returns the signed transaction with `submitted: true` and the validated result as `engine_result`, also
   when that result is a `tec`.
-- **`byow-check` cannot drive a passkey.** Its interactive level clicks one selector, once. Clasp's approval
-  is a touch and then a button, behind a credential the checker's browser does not hold. The checker needs
-  a way to run against a wallet a person is operating, and to click through more than one step.
-- **Unpublished means vendored.** Clasp carries copies of three files from this repo. Every wallet and site
+- **`byow-check` cannot drive a passkey.** Its interactive level clicked one selector, once. The wallet's approval
+  is a touch and then a button, behind a credential the checker's browser does not hold. The checker needed
+  a way to run against a wallet a person is operating. `--manual` is that (see section 4d); it has been run
+  with a simulated person in three engines and not yet with a real passkey.
+- **Unpublished means vendored.** The wallet carries copies of three files from this repo. Every wallet and site
   that adopts before this is on npm will do the same, and the copies will drift.
 - **The front door needs care on hosts that set COOP site-wide.** A redirect from `/.well-known/byow` carries
   headers too, and a `same-origin` COOP on it severs the opener. SPEC 7.6 should say so.
-- **Policy is where adoption stalls, not protocol.** Clasp signed a Payment and a TrustSet for sites and
+- **Policy is where adoption stalls, not protocol.** The wallet signed a Payment and a TrustSet for sites and
   refused a memo or a source tag. Blume's bridge sends both, and XRPLClaw sends a source tag, so neither
-  could use Clasp through BYOW. BYOW made that visible in one line of manifest; it could not make the
-  decision. Shane made it the same day, in two steps: first memos and source tags, then open signing
-  as Clasp's core principle. Clasp now signs any transaction a site sends, exactly as sent, and shows
+  could use it through BYOW. BYOW made that visible in one line of manifest; it could not make the
+  decision. Its owner made it the same day, in two steps: first memos and source tags, then open signing
+  as the wallet's core principle. It now signs any transaction a site sends, exactly as sent, and shows
   every field of it first (first-class screens for a payment, a trust line and an offer; field by
   field, drawn by each field's ledger type, for everything else; account handovers said in words). It
   refuses only what the ledger can't take and a sign-in statement for another site. That matches what
   this protocol always allowed a wallet to do, and it is the stance that makes BYOW worth adopting: a
   wallet that refuses whole classes of transaction is one a site can't rely on.
 - **The kit's default policy is now the outlier.** The reference kit (`describeTx`) still renders
-  Payment and TrustSet and refuses the rest. Clasp's field-by-field review (`tx-fields.ts`,
-  `tx-review.ts`) is the better default for a kit people fork: every wallet built on it would sign any
-  transaction and show all of it. Worth porting before the kit is published.
-- **A wallet that rebuilds a request must carry every field through.** Clasp's popup rebuilds a site's
+  Payment and TrustSet and refuses the rest. That wallet's field-by-field review is the better default for
+  a kit people fork: every wallet built on it would sign any transaction and show all of it. Worth porting
+  before the kit is published.
+- **A wallet that rebuilds a request must carry every field through.** The wallet's popup rebuilt a site's
   transaction from its whitelist. Had the memo been lost there, the bridge payment would still have gone
   out, to the bridge, with nothing to route by. BYOW's `checkSignedTx` would have caught it, but only after
-  the money moved, because Clasp submits before it answers. Clasp now builds in one place and signs every
+  the money moved, because the wallet submits before it answers. It now builds in one place and signs every
   accepted shape in a test that runs `checkSignedTx` on the result. That test belongs in the kit: any
   wallet built on it should get it for free.
 
 ## 4b. The first real site: Blume's bridge (not started)
 
 Blume's swap, pad and lend are EVM apps and wait for the EVM profile. Its bridge has an XRP Ledger side
-that is Xaman-only today, with payment rows to copy by hand for any other wallet. That is where BYOW fits:
+that works with one wallet today, with payment rows to copy by hand for any other. That is where BYOW fits:
 
-1. ~~Clasp signs what the bridge sends~~ Done 2026-11-11: memos, source tags, `SendMax`, any type.
-2. The bridge offers "another wallet" beside Xaman: `xrpl_connect` with a challenge where it uses a Xaman
-   sign-in today, and `xrpl_signTransaction` for each payment it already builds. Its trust lines gain
-   `Flags: 131072`. Its one-Batch path stays Xaman's; a BYOW wallet gets the two-payment path.
+1. ~~The first production wallet signs what the bridge sends~~ Done 2026-11-11: memos, source tags,
+   `SendMax`, any type.
+2. The bridge offers "another wallet" beside its current one: `xrpl_connect` with a challenge where it uses
+   that wallet's sign-in today, and `xrpl_signTransaction` for each payment it already builds. Its trust
+   lines gain `Flags: 131072`. Its one-Batch path stays that wallet's; a BYOW wallet gets the two-payment path.
 3. The bridge gets the site SDK from npm, or carries a copy.
 
 ## 4c. The first real site: XRPLClaw sign-in (built 2026-11-12, not deployed)
 
-XRPLClaw's sign-in chooser gained "Another wallet": the user types a wallet's address (Clasp is suggested),
+XRPLClaw's sign-in chooser gained "Another wallet": the user types a wallet's address,
 and the server checks the proof with `verifySignIn` and the ledger. Run in Chromium, WebKit and Firefox
-against a mainnet build of the toy wallet, and against live claspwallet.com up to its passkey screen.
+against a mainnet build of the toy wallet, and against a live passkey wallet up to its passkey screen.
 Building it found three gaps, fixed in the spec and the verifier the same day:
 
-- **A brand-new wallet is not on the ledger.** A fresh Clasp account has never been funded, so `account_info`
+- **A brand-new wallet is not on the ledger.** A fresh passkey-wallet account has never been funded, so `account_info`
   answers `actNotFound` and `keyMayActFor` had no AccountRoot to read. Only the master key can speak for an
   account that does not exist, so `keyMayActForAccount(address, key, null)` accepts exactly that (SPEC 5.2).
   A failed lookup is not "not found".
@@ -156,6 +161,34 @@ Building it found three gaps, fixed in the spec and the verifier the same day:
   strict installer does not hoist. It now imports only from `xrpl`, its declared peer.
 
 Still vendored (the site carries copies of six files), which is the case for publishing to npm.
+
+## 4d. Xahau, installable, and a checker worth running (built 2026-12-04, branch `xahau-check`)
+
+- **Xahau is an XRPL-family chain, keyed by chain id.** `xrpl:21337` and `xrpl:21338` use the XRPL profile
+  unchanged (SPEC 5.6). The wallet kit names the chain's coin (XAH) and fills `NetworkID`; the reference
+  network list has Xahau's public servers. The verifier takes an injected **codec**
+  (`{ decode, encode, encodeForSigning }`) because xrpl.js's takes no definitions, and this package imports
+  only from `xrpl`: `xrplVerified({ codec })`, and `codec` on `checkSignedTx`, `checkSignedPayment` and
+  `verifySignIn`. Verified with a real `ClaimReward` and a `URITokenBuy` (type 47, which the XRP Ledger reads
+  as `XChainModifyBridge`), through `xahau-binary-codec` and through `ripple-binary-codec` given Xahau's
+  `server_definitions`. The sign-in transaction was submitted to Xahau testnet and refused (SPEC Appendix B).
+  Not done: a Xahau-capable reference signer (the kit's is xrpl.js's), and a measurement on Xahau mainnet.
+- **It installs, as two packages from one repo.** `byow` is the SDK: `files`, a `prepack` that cleans and
+  builds, version `0.2.0-draft.1`, no runtime dependencies and no command, so a site that installs it
+  downloads no browser driver. `byow-check` (`check/`) is the checker: its own `package.json`, one command,
+  one dependency (`playwright-core`), and one compiled file that carries the protocol parser, the verifier and
+  xrpl.js, so a plain `npx byow-check@next <wallet-url>` needs no peer dependency. `"private": true` stays on
+  both until the owner publishes the pre-releases on the `next` tag.
+- **`byow-check` is the tool to hand to a wallet author.** A preflight before any browser (URL allowed,
+  loads, no COOP `same-origin`, SPEC 7.6); stable rule ids with a reason, a fix and a link per failure; a
+  run that stops after one wait when the wallet never speaks; `--format json`; exit codes 0 to 5;
+  `--browser all`; `--manual` for wallets only a person can operate; and the missing browser is one printed
+  command (Chromium falls back to a Chrome or Edge already installed). The false pass on `manifest-clean` when
+  no manifest had arrived is fixed. L2 failures now fail the run when level 2 was asked for. A 0.x break,
+  with nothing published to break: ids are group-prefixed (`origin-lock` is `L1.origin-lock`), the report
+  moved from `--json <file>` to `--format json` on stdout, and its shape changed.
+- **Left:** `--manual` against a real passkey wallet; a link and a page carrier level (section 4, items 2
+  and 3); a Xahau-capable reference signer.
 
 ## 5. Prove before anything freezes
 

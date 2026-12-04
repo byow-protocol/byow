@@ -174,8 +174,9 @@ A **profile** defines, for one CAIP-2 namespace, its method names, their params 
 verified. Methods are named `<family>_<method>`.
 
 Chains are `xrpl:<network id>`: `xrpl:0` mainnet, `xrpl:1` testnet, `xrpl:2` devnet. These follow the Chain
-Agnostic Namespaces `xrpl` draft. An account is a classic `r...` address; a public key is 33 bytes as hex
-(an `ED`-prefixed ed25519 key, or a secp256k1 key).
+Agnostic Namespaces `xrpl` draft. Xahau, a fork of the XRP Ledger, is in the same namespace under its own
+network ids, `xrpl:21337` and `xrpl:21338` (5.6). An account is a classic `r...` address; a public key is 33
+bytes as hex (an `ED`-prefixed ed25519 key, or a secp256k1 key).
 
 ### 5.1 `xrpl_connect`
 
@@ -283,7 +284,7 @@ the site sent is present and unchanged (compared in serialized form), nothing wa
 list, a `LastLedgerSequence` is present, and the hash is recomputed and equals `hash`. `Flags` are compared
 with `0x80000000` ignored and absent equal to `0`. The reference SDK does this in the page when the site
 registers the checking profile (`xrplVerified`); a server that counts a payment checks it again
-(section 14).
+(section 14). A blob is read through a codec: xrpl.js's by default, or one the verifier is given (5.6).
 
 ### 5.4 A wallet's policy: the reference kit's **[built]**
 
@@ -320,6 +321,29 @@ section 3.
 **Adding a family.** Pick the CAIP-2 namespace; define method names, params, results, the proof, and what is
 verified. Implement `Profile { family, methods, validateParams, preflight?, parseResult }` for the site SDK
 and a handler map for the wallet kit. A profile MUST NOT weaken any rule in sections 6 to 13.
+
+### 5.6 XRPL-family chains: Xahau **[built; sign-in measured on Xahau testnet]**
+
+A chain of the XRP Ledger's family is `xrpl:<its network id>`, and the profile above applies to it unchanged.
+Xahau is the one that has been built for: `xrpl:21337` is its mainnet and `xrpl:21338` its testnet. Three
+things differ, and none of them is a new method.
+
+- **The coin.** Xahau's native coin is XAH, counted in drops like XRP (1 XAH is 1,000,000 drops). A wallet's
+  review names the chain's own coin, and a token whose code is the chain's coin is flagged (5.4).
+- **`NetworkID`.** A network whose id is above 1024 requires the transaction to say which network it is for,
+  and a lower one refuses a transaction that does. `NetworkID` is already on the wallet's fill list (5.3), so
+  a site sends none and the wallet adds it. The sign-in transaction (5.2) carries none, and is refused all
+  the same (Appendix B).
+- **The definitions.** A transaction blob only means something against a table of fields and transaction
+  types. Xahau has types the XRP Ledger does not (`ClaimReward`, `SetHook`, `Invoke`, `URITokenMint`,
+  `Remit`, ...) and gives some numbers other meanings: transaction type 47 is `URITokenBuy` on Xahau and
+  `XChainModifyBridge` on the XRP Ledger, and a decoder with the wrong table reads one as the other without
+  complaint. So a verifier reads a blob through a **codec**, `{ decode, encode, encodeForSigning }`. xrpl.js's
+  is the default, and is right for every type the two ledgers share (a `Payment`, a `TrustSet`, an
+  `AccountSet`, the sign-in transaction). A site that checks a Xahau-only type passes a codec built with
+  Xahau's definitions to `xrplVerified`, `checkSignedTx`, `checkSignedPayment` or `verifySignIn`
+  (`README.md`, "Xahau"). Canonical form, the signature and the transaction ID are all computed through it;
+  without the right codec a Xahau-only blob fails verification, and the reason says so.
 
 ---
 
@@ -786,18 +810,33 @@ request. A wallet does not add one of its own (5.3).
 
 ## 15. Conformance **[built for the window carrier]**
 
-`byow-check <wallet-url>` runs a wallet in a real browser (Chromium, WebKit or Firefox) against a
-raw-protocol harness that does not use this repo's site SDK, and prints a pass/fail report, optionally as
-JSON.
+`byow-check <wallet>` (`npx byow-check@next <wallet-url>`) runs a wallet in a real browser (Chromium, WebKit or
+Firefox) against a raw-protocol harness that does not use this repo's site SDK, and prints a pass/fail report,
+optionally as JSON. `<wallet>` is a URL, or a bare domain, which means its front door (section 10). Every check
+has a stable id (`L1.origin-lock`), and every failure says why it matters, what to change and which section of
+this document says so.
+
+**Preflight** runs first and starts no browser: the URL is one a site may open (7.1), the page loads, and no
+response on the way to it sends `Cross-Origin-Opener-Policy: same-origin` (7.6). A wallet that cannot be
+reached ends the run at once, instead of surfacing as a timeout in every check. A wallet that never says
+`byow_ready` ends it after one wait: the remaining checks are reported as not run.
 
 | Level | Needs | Checks |
 |---|---|---|
 | **L0** handshake and messages | nothing | `byow_ready`; valid `byow_info`; **offers `xrpl_connect` and a chain** (a wallet without it fails L0 instead of silently skipping L1); unknown method; malformed with id; request with no id is ignored; positional-array params refused; 300 KB message not processed; non-JSON-RPC junk ignored. After each, the wallet must still answer. |
 | **L1** safety before any UI | nothing | clean manifest text; **origin lock** (a second origin loaded into the very iframe that opened the wallet gets no reply); unsupported chain and bad params refused before UI; a valid `xrpl_connect` is **not** auto-approved; **a valid `xrpl_signTransaction` is not signed without the user**; second UI request gets `busy`; a transaction that sets `TxnSignature` refused; a transaction carrying a sign-in memo refused |
-| **L2** interactive | `--approve <css>` and `--reject <css>` | reject yields `user_rejected`; approve returns an address and a sign-in proof that verifies for the harness origin and challenge |
+| **L2** interactive | `--approve <css>` and `--reject <css>`, or `--manual` | reject yields `user_rejected`; approve returns an address and a sign-in proof that verifies for the harness origin and challenge |
 
-Exit code is 1 if any L0 or L1 check fails. A report is **advisory**: a wallet can serve a report it does not
-deserve. A site that wants assurance runs the checker itself or keeps an allow-list.
+`--manual` is level 2 for a wallet only a person can operate (a passkey, a hardware device): the checker opens
+the wallet in a visible browser, says what to click, and waits for the answer. It judges the answer exactly as
+it does a click's, and never relaxes a check to let a wallet through. **[built]**: run with a simulated person
+in three engines; not yet with a real passkey. `--browser all` runs every engine, and `--format json` writes
+the report as one JSON document.
+
+Exit codes: 0 every check that ran passed; 1 a check failed (or the wallet page sends COOP `same-origin`); 2
+usage error; 3 the wallet URL was refused or could not be reached; 4 a browser is not installed; 5 the checker
+itself failed. A report is **advisory**: a wallet can serve a report it does not deserve. A site that wants
+assurance runs the checker itself or keeps an allow-list.
 
 **Not yet checked:** the link and page carriers. **Not machine-checkable:** that the approval screen tells
 the truth, how keys are stored, whether replies avoid `"*"` (the harness cannot observe a leak it is not the
@@ -865,7 +904,7 @@ transaction.
 - **Vouching for an agent.** A person's signed statement that an agent may sign in for them until a date.
   It fits the sign-in transaction's format. Not designed.
 - **A bridge to wallets that will not adopt BYOW.** The SDK accepts xrpl-connect's `WalletAdapter` objects
-  as wallets, so a site that switches keeps Xaman, Crossmark, GemWallet and Ledger.
+  as wallets, so a site that switches keeps every wallet xrpl-connect already supports.
 - **Multi-signing and Batch co-signing.** Each is a new method (1.1, rule 9), one link per signer.
 - **The EVM profile** (5.5).
 
@@ -928,6 +967,18 @@ XRPL testnet, 2026-11-11, xrpl.js 5.3.0, a faucet-funded account. An empty `Acco
 
 The account's sequence was the same before and after. Not measured: mainnet, devnet, and any hardware
 wallet.
+
+**Xahau testnet**, 2026-12-04 (server build `2026.10.16-tmp-dev`), the same published seed as Appendix D. The
+sign-in transaction as defined here was signed with Xahau's codec and submitted:
+
+| Variant | Network's answer | Applied |
+|---|---|---|
+| The sign-in transaction, no `NetworkID` | `telREQUIRES_NETWORK_ID` | no |
+| The same with `NetworkID: 21338` added (not the sign-in form) | `tefPAST_SEQ` | no |
+
+So on Xahau the sign-in transaction is refused for a reason of its own before the three locks are reached, and
+with that reason removed the locks refuse it as on the XRP Ledger. The single-lock variants were not repeated
+on Xahau, and neither was Xahau mainnet.
 
 ## Appendix C: XRPLClaw, concretely
 

@@ -1,0 +1,50 @@
+# byow-check
+
+Does this wallet speak [BYOW](https://github.com/byow-protocol/byow)? `byow-check` runs a wallet in a real
+browser against the spec's raw protocol and says, rule by rule, what passes and what does not. Pre-release.
+
+```bash
+npx byow-check@next <wallet-url> [flags]
+npx byow-check@next https://wallet.example/                     # levels 0 and 1: nobody needed
+npx byow-check@next wallet.example                              # a bare domain means /.well-known/byow
+npx byow-check@next http://localhost:5174/ --approve '#approve' --reject '#reject'
+npx byow-check@next wallet.example --manual                     # level 2 with a person at the keyboard
+```
+
+It checks, in this order, with no browser: the URL is one a site may open, the page loads, and it does not send
+`Cross-Origin-Opener-Policy: same-origin` (which cuts the window a site talks through). Then it opens the
+wallet and runs level 0 (handshake and messages), level 1 (safety before any UI) and, if you ask, level 2
+(rejecting, and approving to get a sign-in proof that verifies). Every rule has a stable id such as
+`L1.origin-lock`. For a failure it says what it saw, why that matters, what to change, and links to the section
+of [SPEC.md](https://github.com/byow-protocol/byow/blob/main/SPEC.md) that says so.
+
+| Flag | |
+|---|---|
+| `--approve <css> --reject <css>` | Level 2 by clicking the wallet's own buttons. |
+| `--manual` | Level 2 by a person: a visible browser opens the wallet and the checker says what to click. For passkey and hardware wallets. It never relaxes a check. |
+| `--browser chromium\|webkit\|firefox\|all` | Default chromium. `all` runs the three and summarises each. |
+| `--headed` | Show the browser for levels 0 and 1 as well. |
+| `--format json` | One JSON document on stdout: stable keys, every result with its rule, reason, fix and link. |
+| `--no-color` | Colour is only used on a terminal, and never when `NO_COLOR` is set. |
+| `--help`, `--version` | |
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Every check that ran passed. |
+| 1 | A check failed, or the wallet page sends `COOP: same-origin`. |
+| 2 | Usage error. |
+| 3 | The wallet URL was refused (not https, or has credentials) or could not be reached. |
+| 4 | A browser is not installed. The message prints the exact install command. |
+| 5 | The checker itself failed: a bug, please report it. |
+
+When more than one applies, 1 wins, then 5, then 4. In the JSON report, a browser that was not installed (or that
+fell over) shows as `missing` (or `crashed`) on its entry in `runs`.
+
+It needs a browser. It uses Playwright's (`npx playwright-core install chromium`: the exact command is printed
+when one is missing), and for Chromium it falls back to a Chrome or Edge already on the machine.
+
+A passing report is advisory: it cannot tell whether an approval screen is honest or how keys are stored
+(SPEC 15). The checker never changes to let a wallet pass.
+
+MIT. Built from [byow-protocol/byow](https://github.com/byow-protocol/byow) (`check/`); the SDK is the separate
+package `byow`.

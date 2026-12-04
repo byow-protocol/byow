@@ -1,0 +1,42 @@
+{
+  "name": "byow-check",
+  "version": "0.2.0-draft.1",
+  "private": true,
+  "description": "Does this wallet speak BYOW? Runs any wallet in a real browser against the BYOW spec: stable rule ids, a reason and a fix for each failure, JSON output, exit codes.",
+  "keywords": [
+    "byow",
+    "wallet",
+    "conformance",
+    "checker",
+    "xrpl",
+    "xahau"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "BYOW contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/byow-protocol/byow.git",
+    "directory": "check"
+  },
+  "homepage": "https://github.com/byow-protocol/byow/tree/main/check#readme",
+  "bugs": "https://github.com/byow-protocol/byow/issues",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "bin": {
+    "byow-check": "./cli.mjs"
+  },
+  "files": [
+    "cli.mjs",
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "prepack": "node build.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "1.62.0"
+  }
+}

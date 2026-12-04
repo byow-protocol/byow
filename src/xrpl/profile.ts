@@ -1,5 +1,5 @@
-// The XRPL profile: what BYOW means for the chains xrpl:<network id> (0 mainnet, 1 testnet, 2 devnet).
-// Shared by site and wallet. Zero dependencies; address checks here are shape-only apart from
+// The XRPL profile: what BYOW means for the chains xrpl:<network id> (0 mainnet, 1 testnet, 2 devnet, and Xahau,
+// an XRP Ledger fork, as 21337 mainnet and 21338 testnet). Shared by site and wallet. Zero dependencies; address checks here are shape-only apart from
 // isValidClassicAddress (the verifier in verify.ts does the rest with a real codec).
 //
 // Two methods. xrpl_connect shares an address, optionally with proof that the wallet controls it.
@@ -10,7 +10,31 @@
 import { ByowError, isPlainObject, type Manifest, type Profile } from "../protocol.js";
 
 export const XRPL_FAMILY = "xrpl";
-export const XRPL_CHAINS: Record<string, string> = { "xrpl:0": "XRPL Mainnet", "xrpl:1": "XRPL Testnet", "xrpl:2": "XRPL Devnet" };
+export const XRPL_CHAINS: Record<string, string> = {
+  "xrpl:0": "XRPL Mainnet",
+  "xrpl:1": "XRPL Testnet",
+  "xrpl:2": "XRPL Devnet",
+  "xrpl:21337": "Xahau Mainnet",
+  "xrpl:21338": "Xahau Testnet",
+};
+
+/**
+ * Xahau's chains. It speaks the same wire and the same sign-in, with its own native coin (XAH, in drops like XRP)
+ * and its own transaction types, which only a codec with Xahau's definitions can read (see `Codec` in verify.ts).
+ */
+export const XAHAU_CHAINS: readonly string[] = ["xrpl:21337", "xrpl:21338"];
+
+/**
+ * A network whose id is above 1024 (Xahau's, for one) requires every transaction to say which network it is for,
+ * and a network at or below 1024 refuses one that does. The id is the chain's own number: `xrpl:21337` is 21337.
+ */
+export const networkIdFor = (chain: string): number | undefined => {
+  const id = Number(chain.slice(chain.indexOf(":") + 1));
+  return Number.isSafeInteger(id) && id > 1024 ? id : undefined;
+};
+
+/** The coin a chain's drops are drops of. Xahau's is XAH; every other chain here is the XRP Ledger's. */
+export const nativeCoin = (chain?: string): "XRP" | "XAH" => (chain !== undefined && XAHAU_CHAINS.includes(chain) ? "XAH" : "XRP");
 
 export const XRPL_CONNECT = "xrpl_connect";
 export const XRPL_SIGN = "xrpl_signTransaction";
@@ -222,29 +246,31 @@ const addr = (v: unknown, name: string): string => {
   return v as string;
 };
 
-export function formatDrops(drops: string): string {
+/** Drops as the chain's own coin: "1.5 XRP", or "1.5 XAH" on Xahau. Without a chain it is the XRP Ledger's. */
+export function formatDrops(drops: string, chain?: string): string {
   const d = BigInt(drops);
   const whole = d / 1_000_000n;
   const frac = (d % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
-  return `${whole.toLocaleString("en-US")}${frac ? "." + frac : ""} XRP`;
+  return `${whole.toLocaleString("en-US")}${frac ? "." + frac : ""} ${nativeCoin(chain)}`;
 }
 
 /**
  * 3-char codes pass through; 40-hex codes are shown as text only when every byte is a letter or digit, so a
- * wallet author cannot put a sentence into the Amount row. "XRP" in any case, or hex that decodes to it, is
- * flagged: no token is XRP.
+ * wallet author cannot put a sentence into the Amount row. The chain's own coin ("XRP", or "XAH" on Xahau) in any
+ * case, or hex that decodes to it, is flagged: no token is the native coin.
  */
-export function currencyLabel(code: string): { text: string; warn?: string } {
-  const notXrp = "A token called XRP is not XRP";
+export function currencyLabel(code: string, chain?: string): { text: string; warn?: string } {
+  const coin = nativeCoin(chain);
+  const notXrp = `A token called ${coin} is not ${coin}`;
   if (/^[A-Za-z0-9?!@#$%^&*<>(){}\[\]|]{3}$/.test(code)) {
-    return code.toUpperCase() === "XRP" ? { text: code, warn: notXrp } : { text: code };
+    return code.toUpperCase() === coin ? { text: code, warn: notXrp } : { text: code };
   }
   if (/^[0-9A-Fa-f]{40}$/.test(code)) {
     const bytes = code.match(/../g)!.map((h) => parseInt(h, 16));
     while (bytes.length && bytes[bytes.length - 1] === 0) bytes.pop();
     const text = String.fromCharCode(...bytes);
     if (/^[A-Za-z0-9]{1,20}$/.test(text)) {
-      return { text, warn: text.toUpperCase() === "XRP" ? notXrp : "Non-standard currency code. Check the issuer." };
+      return { text, warn: text.toUpperCase() === coin ? notXrp : "Non-standard currency code. Check the issuer." };
     }
     return { text: code.toUpperCase(), warn: "Unreadable currency code. Check the issuer." };
   }
@@ -261,37 +287,42 @@ function issued(v: unknown, name: string): IssuedAmount {
   return { currency: v.currency, issuer, value: v.value };
 }
 
-function amountRows(label: string, a: unknown): Row[] {
+function amountRows(label: string, a: unknown, chain?: string): Row[] {
   if (typeof a === "string") {
     if (!/^[1-9]\d{0,16}$/.test(a)) unsupported(`${label} must be a positive integer string of drops`);
-    return [{ label, value: formatDrops(a) }];
+    return [{ label, value: formatDrops(a, chain) }];
   }
   const i = issued(a, label);
-  const c = currencyLabel(i.currency);
+  const c = currencyLabel(i.currency, chain);
   return [
     { label, value: `${i.value} ${c.text}`, ...(c.warn ? { warn: c.warn } : {}) },
     { label: "Issuer", value: i.issuer },
   ];
 }
 
-function onlyKeys(tx: Record<string, unknown>, allowed: string[]): void {
-  for (const k of Object.keys(tx)) if (!allowed.includes(k)) unsupported(`${String(tx.TransactionType)} field ${k} is not something this wallet can show you`);
+function onlyKeys(tx: Record<string, unknown>, allowed: string[], chain?: string): void {
+  for (const k of Object.keys(tx)) {
+    if (allowed.includes(k)) continue;
+    // A site that already knows the network (a Xahau site, say) may send its NetworkID; it has to be the chain's own.
+    if (k === "NetworkID" && chain !== undefined && networkIdFor(chain) !== undefined && tx[k] === networkIdFor(chain)) continue;
+    unsupported(`${String(tx.TransactionType)} field ${k} is not something this wallet can show you`);
+  }
 }
 
 /**
- * The default review whitelist: Payment and TrustSet, and no field that changes their meaning (no
+ * The default review whitelist (`chain` only decides what the native coin is called): Payment and TrustSet, and no field that changes their meaning (no
  * SendMax/Paths/DeliverMin and no flags, so no partial or cross-currency payments; no fee or sequence chosen by
  * the site). If a field's meaning can't be rendered, the wallet refuses to sign rather than showing an Approve
  * button over a blob. A wallet never edits a request into something it likes better: it signs what was sent, or
  * says why not.
  */
-export function describeTx(tx: Record<string, unknown>): Row[] {
+export function describeTx(tx: Record<string, unknown>, chain?: string): Row[] {
   switch (tx.TransactionType) {
     case "Payment": {
-      onlyKeys(tx, ["TransactionType", "Account", "Destination", "Amount", "DestinationTag", "SourceTag", "InvoiceID", "Flags"]);
+      onlyKeys(tx, ["TransactionType", "Account", "Destination", "Amount", "DestinationTag", "SourceTag", "InvoiceID", "Flags"], chain);
       if (tx.Flags !== undefined && tx.Flags !== 0) unsupported("This wallet signs a Payment only with no flags set (no partial payments)");
       const rows: Row[] = [{ label: "Action", value: "Send a payment" }, { label: "To", value: addr(tx.Destination, "Destination") }];
-      rows.push(...amountRows("Amount", tx.Amount));
+      rows.push(...amountRows("Amount", tx.Amount, chain));
       if (tx.DestinationTag !== undefined) rows.push({ label: "Destination tag", value: String(uint32(tx.DestinationTag, "DestinationTag")) });
       if (tx.SourceTag !== undefined) rows.push({ label: "Source tag", value: String(uint32(tx.SourceTag, "SourceTag")) });
       if (tx.InvoiceID !== undefined) {
@@ -301,12 +332,12 @@ export function describeTx(tx: Record<string, unknown>): Row[] {
       return rows;
     }
     case "TrustSet": {
-      onlyKeys(tx, ["TransactionType", "Account", "LimitAmount", "SourceTag", "Flags"]);
+      onlyKeys(tx, ["TransactionType", "Account", "LimitAmount", "SourceTag", "Flags"], chain);
       // Without tfSetNoRipple a trust line lets balances ripple through the holder's account. This wallet will not
       // add the flag for the site (it never changes a request), so it asks the site to send it.
       if (tx.Flags !== TF_SET_NO_RIPPLE) unsupported("This wallet signs a TrustSet only when the request sets Flags to 131072 (tfSetNoRipple)");
       const l = issued(tx.LimitAmount, "LimitAmount");
-      const c = currencyLabel(l.currency);
+      const c = currencyLabel(l.currency, chain);
       const rows: Row[] = [
         { label: "Action", value: "Allow a token (trust line)" },
         { label: "Token", value: c.text, ...(c.warn ? { warn: c.warn } : {}) },

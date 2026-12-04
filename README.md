@@ -20,8 +20,14 @@ A request is a small JSON-RPC object, and there are three ways to hand it to a w
 | **Link** | an app, a script, an agent, or anything on another device (a QR, a deep link) | Built. Same device (a return URL): run in Chromium, WebKit and Firefox. Another device (a mailbox): tested in-process, not yet between two devices |
 | **Page** | a browser extension, or an app showing the site in its own browser | Built and tested in-process. Not yet run in a real extension |
 
-**Status: 0.2 draft.** Not on npm yet (`"private": true` keeps it from being published by accident). XRPL
-only; the EVM profile is a sketch.
+**Status: 0.2 draft, a pre-release.** XRPL and Xahau (`xrpl:` chains); the EVM profile is a sketch. In 0.x
+anything may break.
+
+```bash
+npm i byow@next                                  # the SDK: site SDK, wallet kit, verifier (no dependencies)
+npx byow-check@next <wallet-url> [flags]         # the checker, its own package: does this wallet speak BYOW?
+```
+
 Read **[SPEC.md](SPEC.md)** first. **[docs/ROADMAP.md](docs/ROADMAP.md)** says what is left and what must be
 proven before anything freezes.
 
@@ -35,7 +41,7 @@ proven before anything freezes.
 | `src/wallet/` | Wallet kit: one core, and a thin wrapper per carrier. Zero dependencies. |
 | `src/xrpl/` | The XRPL profile, wallet handlers, a reference signer and network (xrpl.js), the verifier. |
 | `src/mailbox.ts` | A reference mailbox for links between two devices: four routes, no dependencies. |
-| `check/` | `byow-check`: runs any wallet URL against the spec in a real browser. |
+| `check/` | `byow-check`, its own npm package: runs any wallet against the spec in a real browser. |
 | `examples/toy-wallet` | A complete wallet in one small file. |
 | `examples/demo-dapp` | A site that has never heard of any wallet: nonce, proof check, invoice check. |
 | `examples/naive-wallet` | A first-draft wallet that `byow-check` correctly fails. Negative example. |
@@ -58,6 +64,44 @@ open http://localhost:5173        # paste  http://localhost:5174/?mock=1  into "
 
 npm run check -- "http://localhost:5174/?mock=1" --approve '#approve' --reject '#reject'
 ```
+
+## Check a wallet
+
+```bash
+npx byow-check@next https://wallet.example/                    # levels 0 and 1: nobody needed
+npx byow-check@next wallet.example                             # a bare domain means /.well-known/byow
+npx byow-check@next http://localhost:5174/ --approve '#approve' --reject '#reject'
+npx byow-check@next wallet.example --manual                    # level 2 with a person at the keyboard
+```
+
+The checker runs the wallet in a real browser against the raw protocol (it never uses the site SDK), and
+reports each rule by a stable id (`L1.origin-lock`). For a failure it says why it matters, what to change, and
+links to the section of [SPEC.md](SPEC.md) that says so. First it checks, without a browser, that the URL is
+one a site may open, that it loads, and that it does not send `Cross-Origin-Opener-Policy: same-origin`, which
+cuts the window the site talks through. So an unreachable wallet fails in a second, not in fifteen timeouts.
+
+| Option | |
+|---|---|
+| `--approve <css> --reject <css>` | Level 2 by clicking the wallet's own buttons. |
+| `--manual` | Level 2 by a person: a visible browser opens the wallet and the checker says what to click. For passkey and hardware wallets. Never relaxes a check. |
+| `--browser chromium\|webkit\|firefox\|all` | Default chromium. `all` runs the three and summarises each. |
+| `--format json` | One JSON document on stdout: stable keys, every result with its rule, reason, fix and link. |
+| `--no-color` | Colour is only used on a terminal, and never when `NO_COLOR` is set. |
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Every check that ran passed. |
+| 1 | A check failed, or the wallet page sends `COOP: same-origin`. |
+| 2 | Usage error. |
+| 3 | The wallet URL was refused (not https, or has credentials) or could not be reached. |
+| 4 | A browser is not installed. The message prints the exact install command. |
+| 5 | The checker itself failed: a bug, please report it. |
+
+When more than one applies, 1 wins, then 5, then 4. In the JSON report, a browser that was not installed (or
+that fell over) shows as `missing` (or `crashed`) on its entry in `runs`.
+
+The checker (`check/`, published as `byow-check`, so the SDK stays free of a browser driver) needs a browser. It uses Playwright's (`npx playwright-core install chromium`, the exact command is
+printed when one is missing), and for Chromium it falls back to a Chrome or Edge already on the machine.
 
 ## The three sides
 
@@ -121,6 +165,38 @@ verifySignIn(proof, { origin: MY_ORIGINS, chain, challenge });      // login: th
 keyMayActForAccount(address, publicKey, accountRoot);               // and, where it matters, one ledger lookup (null = not on the ledger)
 checkSignedPayment(txBlob, { account, destination, amount, destinationTag });   // pay: then submit it and watch the ledger
 ```
+
+## Xahau
+
+Xahau, a fork of the XRP Ledger, is the same profile under its own chain ids: `xrpl:21337` (mainnet) and
+`xrpl:21338` (testnet). Nothing in a request changes, the wallet fills `NetworkID`, and its review names the
+coin (XAH). A site verifies a `Payment`, a `TrustSet` or a sign-in with no extra setup.
+
+Xahau has transaction types the XRP Ledger does not (`ClaimReward`, `SetHook`, `Invoke`, `URITokenMint`,
+`Remit`, ...) and reuses some type numbers for other things, so reading one needs Xahau's definitions. xrpl.js
+takes none, and this package imports only from `xrpl`, so the verifier takes a **codec** you build:
+
+```ts
+import * as xahau from "xahau-binary-codec";                 // npm: Xahau's fork of the XRPL binary codec
+import { xrplVerified, checkSignedTx } from "byow/verify";
+
+const profile = xrplVerified({ codec: xahau });              // in the page
+checkSignedTx(requested, txBlob, { account, codec: xahau }); // on a server (also checkSignedPayment, verifySignIn)
+```
+
+A codec is any `{ decode(hex), encode(json), encodeForSigning(json) }`. Two ways to get one, both checked
+against each other on 2026-12-04 (the same bytes for a `ClaimReward` and a `URITokenBuy`):
+
+- `xahau-binary-codec` (npm, Xahau's own, exports those three functions as they are). The `xahau` package
+  (Xahau's fork of xrpl.js) exports them too.
+- `ripple-binary-codec` with `XrplDefinitions` built from a Xahau server's `server_definitions` result
+  (`wss://xahau.network`, `wss://xahau-test.net`): `const defs = new XrplDefinitions(result)`, then wrap
+  `decode(hex, defs)`, `encode(json, defs)` and `encodeForSigning(json, defs)`.
+
+A site that serves both ledgers can pass a function instead, `codec: (chain) => chain === "xrpl:21337" ? xahau : undefined`;
+undefined means xrpl.js's. Without the right codec a Xahau-only blob fails verification, and the error says so.
+The reference signer (`byow/xrpl/signer`) is built on xrpl.js, so it signs what xrpl.js can encode: a Xahau
+`Payment` is fine, a `ClaimReward` needs a signer built on Xahau's library.
 
 ## What it does not do
 

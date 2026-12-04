@@ -24,17 +24,26 @@ so the loop below ends on a number and not on the agent's opinion.
 > 6. Do not add transaction types the review screen cannot fully describe. If you add one, pass a `describe`
 >    function and list the type in `transactions`.
 >
-> Then run `npm run check -- <your wallet URL> --approve <approve button selector> --reject <reject button selector>`
-> and fix everything that fails. Report the final pass count. Do not edit `byow-check` to make it pass.
+> Then run `npx byow-check@next <your wallet URL> --approve <approve button selector> --reject <reject button selector>`
+> and fix everything that fails. Each failure names a rule, says why it matters and what to change, and links to
+> the section of SPEC.md. Report the final pass count. Do not edit `byow-check` to make it pass.
 
 ## The loop
 
 ```bash
-npm run check -- "http://localhost:5174/" --approve '#approve' --reject '#reject'
+npx byow-check@next "http://localhost:5174/" --approve '#approve' --reject '#reject'
 ```
 
-Three levels. Exit code 0 means L0 and L1 pass. Run it with `--browser webkit` and `--browser firefox` too:
-popup behaviour differs, and Safari is the strictest.
+(In a checkout of this repo, `npm run check -- <url> ...` is the same command.)
+
+A preflight, then three levels. Exit code 0 means every check that ran passed; `--help` lists the others
+(1 a check failed, 3 the URL could not be reached, 4 a browser is missing). Run it with `--browser all`
+(or `webkit` and `firefox` one at a time): popup behaviour differs, and Safari is the strictest. `--format json`
+gives a report a script or an agent can read.
+
+If your wallet cannot be clicked by a script (a passkey, a hardware device), use `--manual` instead of
+`--approve` and `--reject`: the checker opens the wallet in a visible browser and tells you what to click.
+It judges the answers the same way. Do not weaken a wallet or the checker to make it pass.
 
 ## Other kinds of wallet
 
