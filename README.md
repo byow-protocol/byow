@@ -28,10 +28,7 @@ your browser already knows), approve in your own wallet, and you're in. The site
 
 **Building a site?** The case for BYOW in 28 seconds, sound on:
 
-
-
 https://github.com/user-attachments/assets/48cfdb51-fb6d-409f-89e2-db2b2a6752fb
-
 
 ## Start in two minutes
 
