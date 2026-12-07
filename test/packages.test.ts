@@ -1,4 +1,4 @@
-// byow is the protocol SDK and byow-check is the checker, two packages from one repo. The SDK has to stay lean:
+// byow-protocol is the protocol SDK and byow-check is the checker, two packages from one repo. The SDK has to stay lean:
 // a site that installs it must not download a browser driver or the checker's bundle.
 import fs from "node:fs";
 import path from "node:path";
@@ -10,9 +10,9 @@ const read = (file: string) => JSON.parse(fs.readFileSync(path.join(root, file),
 const sdk = read("package.json");
 const checker = read("check/package.json");
 
-describe("byow, the SDK", () => {
+describe("byow-protocol, the SDK", () => {
   it("has no runtime dependencies and no command, and xrpl stays an optional peer", () => {
-    expect(sdk.name).toBe("byow");
+    expect(sdk.name).toBe("byow-protocol");
     expect(sdk.dependencies).toBeUndefined();
     expect(sdk.bin).toBeUndefined();
     expect(sdk.peerDependencies).toEqual({ xrpl: "^4.0.0 || ^5.0.0" });

@@ -47,4 +47,4 @@ A passing report is advisory: it cannot tell whether an approval screen is hones
 (SPEC 15). The checker never changes to let a wallet pass.
 
 MIT. Built from [byow-protocol/byow](https://github.com/byow-protocol/byow) (`check/`); the SDK is the separate
-package `byow`.
+package `byow-protocol`.

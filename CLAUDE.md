@@ -8,13 +8,13 @@ nothing a wallet says until a signature or the ledger confirms it.
 
 ## Status
 
-**0.2 draft. Public on GitHub at `byow-protocol/byow`, in its own org (2026-11-12). Not on npm yet: `0.2.0-draft.1` is prepared as a pre-release for the `next` tag (and `byow-check`, in `check/`, the same), and both `package.json` files stay `"private": true` until the owner publishes.**
+**0.2 draft. Public on GitHub at `byow-protocol/byow`, in its own org (2026-11-12). On npm since 2026-12-06 as two pre-releases on the `next` tag: `byow-protocol` (the SDK; npm refused `byow` as too close to existing names) and `byow-check` (`check/`).**
 
 - **0.1** was a prototype built in one session on 2026-10-02: the popup case only, spun out of a wallet
   project's connect layer.
 - **0.2** is the redesign of 2026-11-11. **The design of record is that day's conversation, not the 0.1
   code**; where they disagreed, 0.2 follows the conversation (`docs/ROADMAP.md` §1-2).
-- **Built:** Xahau (`xrpl:21337`/`21338`) through an injected codec; installable as two pre-release packages (`byow`, the SDK with no dependencies, and `byow-check`, in `check/`); one JSON-RPC request format over three carriers (window, link, page), the XRPL profile with a
+- **Built:** Xahau (`xrpl:21337`/`21338`) through an injected codec; installable as two pre-release packages (`byow-protocol`, the SDK with no dependencies, and `byow-check`, in `check/`); one JSON-RPC request format over three carriers (window, link, page), the XRPL profile with a
   sign-in proof every wallet can produce, the site SDK, the wallet kit, the verifier, a reference mailbox,
   `byow-check`, a toy wallet and a demo site.
 - **Proven in real browsers** (Chromium, WebKit, Firefox): the window carrier, and the link carrier through
@@ -106,13 +106,16 @@ node scripts/build-logo.mjs                                      # redraws the l
 
 **Publishing**
 - The repo is public on GitHub (`byow-protocol/byow`, Shane's go-ahead of 2026-11-12), so whatever is
-  pushed is published. Push only when he asks. No `npm publish` without his go-ahead; `"private": true`
-  stays until then.
+  pushed is published. Shane said on 2026-12-04 that pushes to BYOW need no review from him. Releases after
+  the first go through `.github/workflows/release.yml`: a pushed `vX.Y.Z` tag stages both packages, and he
+  approves each on npmjs.com with his passkey. Never from the `claspwallet` npm account.
 - Commits carry no AI attribution: no `Co-Authored-By: Claude` or `Claude-Session` lines.
 
-**The logo** (chosen 2026-11-12: a paper bag with a wallet dropped in it)
-- `scripts/build-logo.mjs` draws every file in `assets/`. Change the script and rerun it; never edit an
-  SVG by hand. Its header records the construction and what was tried and dropped.
+**The logo** (the bag chosen 2026-11-12; the label, the bag printed with the name, December 2026)
+- `scripts/build-logo.mjs` draws every logo file in `assets/`. Change the script and rerun it; never edit an
+  SVG or PNG by hand. Its header records the construction and what was tried and dropped.
+- The brand: kraft bag, ink type, paper ground, and every wallet a different risograph ink. Gabarito and
+  Figtree (`assets/fonts`, OFL). Never show, name or rank a real wallet (2026-12-04).
 
 ## Structure
 
@@ -128,7 +131,7 @@ node scripts/build-logo.mjs                                      # redraws the l
 | `check/` | `byow-check`: runs any wallet against the spec in a real browser, on its own raw-protocol harness. `rules.ts` (ids, reasons, fixes, SPEC anchors), `preflight.ts`, `checks.ts`, `session.ts` (browser and harness), `report.ts`, `args.ts`; `build.mjs` bundles it, with xrpl.js, into `check/dist/run.mjs`. It is its own npm package, `byow-check` (`check/package.json`, one command `cli.mjs`, one dependency `playwright-core`), so the SDK's tarball holds none of it. |
 | `examples/` | `toy-wallet` (a whole wallet in one file), `demo-dapp` (a site that has never heard of any wallet), `naive-wallet` (fails the checker on purpose). |
 | `experiments/opener/` | The script and results for the opener-isolation measurements. |
-| `assets/` | The logo: mark, wordmark, lockups, GitHub's social preview. Drawn by `scripts/build-logo.mjs`. |
+| `assets/` | The logo (label, marks, wordmark, avatar, GitHub's social preview), drawn by `scripts/build-logo.mjs`; the brand's fonts; the README's loops (`media/`). |
 | `test/` | Unit and in-process integration tests, and `e2e/` across three engines and real origins. |
 
 ## Neighbours

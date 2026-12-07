@@ -173,12 +173,12 @@ Still vendored (the site carries copies of six files), which is the case for pub
   as `XChainModifyBridge`), through `xahau-binary-codec` and through `ripple-binary-codec` given Xahau's
   `server_definitions`. The sign-in transaction was submitted to Xahau testnet and refused (SPEC Appendix B).
   Not done: a Xahau-capable reference signer (the kit's is xrpl.js's), and a measurement on Xahau mainnet.
-- **It installs, as two packages from one repo.** `byow` is the SDK: `files`, a `prepack` that cleans and
-  builds, version `0.2.0-draft.1`, no runtime dependencies and no command, so a site that installs it
+- **It installs, as two packages from one repo.** `byow-protocol` is the SDK (npm refused `byow` as too close to existing names): `files`, a `prepack`
+  that cleans and builds, version `0.2.0-draft.1`, no runtime dependencies and no command, so a site that installs it
   downloads no browser driver. `byow-check` (`check/`) is the checker: its own `package.json`, one command,
   one dependency (`playwright-core`), and one compiled file that carries the protocol parser, the verifier and
-  xrpl.js, so a plain `npx byow-check@next <wallet-url>` needs no peer dependency. `"private": true` stays on
-  both until the owner publishes the pre-releases on the `next` tag.
+  xrpl.js, so a plain `npx byow-check@next <wallet-url>` needs no peer dependency. Both were first published on the `next` tag on
+  2026-12-06; later versions are staged by the release workflow and approved on npmjs.com.
 - **`byow-check` is the tool to hand to a wallet author.** A preflight before any browser (URL allowed,
   loads, no COOP `same-origin`, SPEC 7.6); stable rule ids with a reason, a fix and a link per failure; a
   run that stops after one wait when the wallet never speaks; `--format json`; exit codes 0 to 5;
@@ -197,8 +197,9 @@ Still vendored (the site carries copies of six files), which is the case for pub
   was refused on testnet (SPEC Appendix B), so the template can shed locks.
 - A native app claims `/.well-known/byow` as a universal link on iOS and Android.
 - Three wallets of different kinds, built from the docs by someone who did not write them.
-- The name. `byow` and `@byow/core` were unregistered on npm on 2026-11-11, and one web search found no
-  standard by the name. The `byow:` scheme is unchecked.
+- The name. npm refused `byow` (too close to existing names) and the `byow` npm scope belongs to someone else,
+  so the SDK is `byow-protocol` (2026-12-06). One web search found no standard by the name. The `byow:` scheme
+  is unchecked.
 
 ## 6. Decisions that are Shane's
 

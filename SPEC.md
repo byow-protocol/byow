@@ -919,7 +919,8 @@ transaction.
    return page then has no other tab to hand the answer to and must resume from stored state. Not built.
 5. **Checker levels for the link and page carriers** (section 15).
 6. **The `xrpl` namespace** is still a draft at Chain Agnostic Namespaces.
-7. **The name.** `byow` was unregistered on npm on 2026-11-11. The `byow:` scheme is unchecked.
+7. **The name.** npm refused `byow` as too close to existing names (2026-12-06), so the SDK is `byow-protocol`
+   and the checker `byow-check`. The `byow:` scheme is unchecked.
 
 ---
 

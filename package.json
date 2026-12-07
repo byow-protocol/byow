@@ -1,5 +1,5 @@
 {
-  "name": "byow",
+  "name": "byow-protocol",
   "version": "0.2.0-draft.1",
   "description": "Bring Your Own Wallet: a wallet-agnostic connect protocol. One request format over three carriers (window, page, link), a site SDK, a wallet kit, a verifier and a reference mailbox. The conformance checker is the separate package byow-check.",
   "keywords": [
