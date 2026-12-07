@@ -26,6 +26,13 @@ your browser already knows), approve in your own wallet, and you're in. The site
 |:---:|:---:|:---:|
 | **Use any wallet.**<br>Type its address, approve, you're in. No list to get on. | **Checked, not trusted.**<br>The site checks every answer by signature or on the ledger, so a lying wallet only hurts its own user. | **Made last night. Works today.**<br>Wallets take an afternoon now. No form, no listing, no permission. |
 
+**Building a site?** The case for BYOW in 28 seconds, sound on:
+
+
+
+https://github.com/user-attachments/assets/48cfdb51-fb6d-409f-89e2-db2b2a6752fb
+
+
 ## Start in two minutes
 
 **A site.** Add one button. Never name a wallet.
