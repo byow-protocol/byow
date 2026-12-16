@@ -229,6 +229,7 @@ export function xrplHandlers(o: XrplWalletOptions): HandlerSet {
   };
 
   return {
+    chains: o.signer.chains,
     handlers: { [XRPL_CONNECT]: connect, [XRPL_SIGN]: sign },
     transactions: { [XRPL_FAMILY]: o.transactions ?? [...DEFAULT_TRANSACTIONS] },
   };

@@ -296,6 +296,7 @@ export function stellarHandlers(o: StellarWalletOptions): HandlerSet {
   };
 
   return {
+    chains: o.signer.chains,
     handlers: { [STELLAR_CONNECT]: connect, [STELLAR_SIGN_MESSAGE]: signMessage, [STELLAR_SIGN]: signTransaction },
     transactions: { [STELLAR_FAMILY]: o.transactions ?? [...DEFAULT_OPERATIONS] },
   };

@@ -7,6 +7,8 @@ import type { Handler } from "./core.js";
 export interface HandlerSet {
   handlers: Record<string, Handler>;
   transactions: Record<string, "*" | string[]>;
+  /** What its signer signs for. Leave it out of a set of your own, and list the wallet's chains in `info`. */
+  chains?: readonly string[];
 }
 
 /** `createWalletServer({ info, ...combine(xrplHandlers(x), evmHandlers(e), stellarHandlers(s)) })` */
@@ -19,5 +21,6 @@ export function combine(...sets: HandlerSet[]): HandlerSet {
     }
     Object.assign(out.transactions, set.transactions);
   }
+  if (sets.every((s) => s.chains)) out.chains = sets.flatMap((s) => s.chains!);
   return out;
 }

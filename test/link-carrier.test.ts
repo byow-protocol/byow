@@ -224,6 +224,20 @@ describe("link through a mailbox", () => {
     await expect(answerLink(wallet(), link, { fetch: doFetch, answers: store() })).rejects.toMatchObject({ code: "bad_request", message: expect.stringMatching(/answered already/) });
   });
 
+  it("two people's wallets on one link: the second to answer is told that the site has its answer", async () => {
+    const doFetch = mailboxFetch();
+    let link = "";
+    const site = new ByowWallet(mailboxCarrier({ mailbox: `${SITE}/byow`, fetch: doFetch, onLink: (l) => (link = l) }), { profiles: [xrplVerified({ origin: SITE })] });
+    const connected = site.request("xrpl_connect", { chain: "xrpl:1" });
+    await vi.waitFor(() => expect(link).not.toBe(""));
+    let approve = (_: boolean) => {};
+    const slow = answerLink(wallet({ connect: () => new Promise((res) => (approve = res)) }), link, { fetch: doFetch, retryMs: 1, answers: store() });
+    await answerLink(wallet(), link, { fetch: doFetch, answers: store() });
+    await connected;
+    approve(true);
+    await expect(slow).rejects.toMatchObject({ code: "expired", message: expect.stringContaining("no longer waiting") });
+  });
+
   it("stops at once when the site aborts", async () => {
     const ac = new AbortController();
     const { site } = over(((input: RequestInfo | URL, init?: RequestInit) => (init?.signal?.aborted ? Promise.reject(init.signal.reason) : mailboxFetch()(input, init))) as typeof fetch, { core: wallet({ connect: () => new Promise(() => {}) }), signal: ac.signal });

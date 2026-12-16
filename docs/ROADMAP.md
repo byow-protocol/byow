@@ -82,7 +82,7 @@ In order. Each lands as a spec section, SDK and kit code, tests, and a checker l
 6. **A site endpoint for programs** (SPEC 18): sign-in for agents with no page and no QR.
 7. **Multi-signing and Batch co-signing** as new methods.
 8. **Same-tab return** on phones (SPEC 19.4).
-9. **The EVM profile** (SPEC 5.5).
+9. ~~**The EVM profile**~~ **Built 2026-12-16**, with Stellar and Bitcoin: see section 4e.
 10. ~~**A first production wallet conforms**~~ **Built 2026-11-11** (a passkey web wallet), live since
     2026-11-12: see section 4a.
 
@@ -134,7 +134,7 @@ and it passes `byow-check`'s 19 no-human checks on Chromium, WebKit and Firefox.
 
 ## 4b. The first real site: Blume's bridge (not started)
 
-Blume's swap, pad and lend are EVM apps and wait for the EVM profile. Its bridge has an XRP Ledger side
+Blume's swap, pad and lend are EVM apps, and can use `eip1193Provider` (SPEC 5.8) since 2026-12-16. Its bridge has an XRP Ledger side
 that works with one wallet today, with payment rows to copy by hand for any other. That is where BYOW fits:
 
 1. ~~The first production wallet signs what the bridge sends~~ Done 2026-11-11: memos, source tags,
@@ -173,7 +173,7 @@ Still vendored (the site carries copies of six files), which is the case for pub
   as `XChainModifyBridge`), through `xahau-binary-codec` and through `ripple-binary-codec` given Xahau's
   `server_definitions`. The sign-in transaction was submitted to Xahau testnet and refused (SPEC Appendix B).
   Not done: a Xahau-capable reference signer (the kit's is xrpl.js's), and a measurement on Xahau mainnet.
-- **It installs, as two packages from one repo.** `byow-protocol` is the SDK (npm refused `byow` as too close to existing names): `files`, a `prepack`
+- **It installs, as two packages from one repo** (as of 2026-12-04; the SDK has two small dependencies since, section 4e). `byow-protocol` is the SDK (npm refused `byow` as too close to existing names): `files`, a `prepack`
   that cleans and builds, version `0.2.0-draft.1`, no runtime dependencies and no command, so a site that installs it
   downloads no browser driver. `byow-check` (`check/`) is the checker: its own `package.json`, one command,
   one dependency (`playwright-core`), and one compiled file that carries the protocol parser, the verifier and
@@ -189,6 +189,72 @@ Still vendored (the site carries copies of six files), which is the case for pub
   moved from `--json <file>` to `--format json` on stdout, and its shape changed.
 - **Left:** `--manual` against a real passkey wallet; a link and a page carrier level (section 4, items 2
   and 3); a Xahau-capable reference signer.
+
+## 4e. EVM, Stellar and Bitcoin, and an audit of what was there (built 2026-12-16)
+
+**The audit came first, and found a hole in the published verifier.** `verifySignIn` in `0.2.0-draft.1` answered `ok: true`
+(with `masterKey: false`) for a proof signed by any key and naming any account, and the README's server snippet looked only at
+`ok`. A site that followed it let anyone sign in as anyone. The spec said a lookup was needed; the code said `ok`. Now
+a key that is not the account's own is refused unless the caller says it will ask the ledger (SPEC 5.2). XRPLClaw does the
+lookup, so it was not exposed. The rest of what the audit found, each with a regression test:
+
+- A request with a field set to `undefined`, or an object the page went on editing, was signed and then refused as altered.
+- A request past its expiry could still be signed, and submitted, when the user took long to approve.
+- One dropped connection ended a mailbox request, on either side. An approved answer could be lost with it.
+- `GET //` crashed a site that mounts the mailbox, and nothing bounded the mailbox's memory.
+- `remember()` threw for a bare domain. A malformed answer left the site waiting for five minutes. An address in a field
+  nobody listed was not checked before the user saw it. Cutting a name could split a character in two.
+
+**Then the families.** What was decided, and why:
+
+- **One `connect({ chains, challenge })` and one `verifyAccount()` for every chain.** A site names chains; what a proof looks
+  like on each is the profile's business. That is the whole of "chain-agnostic" for a site's login.
+- **Text families share one text (CAIP-122), and nobody parses it.** The verifier writes what it expects and compares.
+  Two parsers that disagree are how one text comes to mean two things.
+- **`eip155_connect`, and not `eth_requestAccounts` as 0.2 had sketched.** A sign-in has to be one approval and the wallet has to
+  write the origin, and the known call can do neither. The other three EVM methods kept their names.
+- **An own key proves itself, anything else asks the chain**, on all four families. Smart accounts take an `rpc`, and are refused
+  without one.
+- **Two runtime dependencies, `@noble/curves` and `@noble/hashes`.** The SDK had none. Checking an EVM or a Stellar signature
+  takes a curve, and writing one here would be worse than depending on two audited packages that depend on nothing else. The
+  core, the site SDK and the wallet kit still import nothing (a test holds them to it), so a site that bundles only those
+  ships neither. `xrpl` and `@scure/btc-signer` are optional peers, each needed for its own chain only.
+- **Existing software keeps working in both directions.** `eip1193Provider` gives viem, ethers and wagmi a BYOW wallet;
+  `discoverInjectedWallets` gives a BYOW site the extensions people have. Nobody has to move first.
+- **Flare needed nothing.** It is an EVM chain with a number, like the XRPL EVM.
+
+**Then a second read, before anything was pushed**, of Stellar, Bitcoin, the core and the documentation, each in a copy of its own,
+that counted only what could be made to happen. EVM had a narrower one, of correctness against the standards and other libraries:
+somebody should still try to break it. None of this is an audit by anyone outside the project. What it found is fixed, with a test
+for each. Three things are worth knowing for whoever writes the next family:
+
+- **Ask what else a signature could mean.** On Bitcoin a signed message is a transaction, so the method that signs transactions could
+  sign a login to another site. The rule "no sign-in for anybody else" has to hold for every method that signs, not for the one
+  that signs messages.
+- **Ask which network a signature is for.** On EVM chains and Stellar it says so. On Bitcoin, and on the XRP Ledger below network
+  id 1024, it does not, and a wallet with one key on the real network and a test one can be asked for play money and give the
+  real kind. **Any wallet that signs whatever fields a site sets should check this in its own code**, the first production wallet
+  included: the rule is SPEC 5.3's.
+- **Silence says something too.** A wallet that answered `internal` at once when there was too little money told any page what the
+  account could pay. Now the user hears it first, and the site only after they have acted.
+
+In the core, some of what it found had been there since 0.2's first day:
+
+- **A sign-in made over a link looked like one made on the site.** Anybody can make a link that "answers to" a site: through a page of
+  it that redirects, or a mailbox it runs. Whoever made the link read the proof, and the site's server could not tell. A proof
+  made over a link now says where its answer goes, and a server takes one only for addresses it has listed (SPEC 8.6).
+- **One link could be paid twice**: when the first answer was lost and the user scanned again, or with the link open in two
+  windows. And a tap that a phone delivered twice told the site "busy" while the user was paying.
+- **A couple of kilobytes of nested nothing kept a login server busy for seconds** in xrpl.js's decoder. This was in
+  `0.2.0-draft.1` too.
+- **A wallet in the page was handed the very object that its answer was checked against.**
+- **The spec allowed an opener policy on wallet pages that cuts them off** in every engine. It had been written down as "unmeasured".
+- **The checker passed wallets that connect well and then sign nonsense.** It now approves one signature for every method that signs,
+  each made so that it can do nothing.
+
+**Left:** somebody trying to break the EVM family, as was done for the others; Bitcoin multisig and Stellar contract accounts cannot
+sign in; Stellar's contract authorization entries; a bridge to the Stellar and Bitcoin extensions people have (each has its own
+interface, and neither chain has an EIP-6963); a real hardware wallet on any family; payments on a mainnet.
 
 ## 5. Prove before anything freezes
 

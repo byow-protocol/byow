@@ -30,7 +30,6 @@ const signers = {
   stellar: stellarSigner(encodeSeed(bytes), ["stellar:testnet"]),
   bitcoin: bitcoinSigner(secret, [BITCOIN_TESTNET4]),
 };
-const chains = Object.values(signers).flatMap((s) => s.chains);
 
 // ?mock=1 swaps every network for a fixed one so tests run offline. A wallet that cannot submit hands the signed transaction back.
 const mock = new URLSearchParams(location.search).get("mock") === "1";
@@ -98,7 +97,7 @@ const review: Review = {
 };
 
 const server = createWalletServer({
-  info: { name: "Toy Wallet", chains },
+  info: { name: "Toy Wallet" },
   ...combine(
     xrplHandlers({ signer: signers.xrpl, network: networks.xrpl, review, check: checkSignedTx }),
     evmHandlers({ signer: signers.evm, network: networks.evm, review }),

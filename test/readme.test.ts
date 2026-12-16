@@ -16,7 +16,7 @@ const READERS: Record<string, string> = {
   startSession: "(chain: string, address: string) => void", showQr: "(link: string) => void", ask: "(...args: any[]) => Promise<boolean>", show: "(code: string, message: string) => void", showDone: "() => void", deliver: "() => void",
   account: 'import("byow-protocol").Account', address: "string", shop: "string", chain: "string",
   to: "string", value: "bigint", hash: "string", raw: "string", rpc: "string", token: "string", amount: "bigint", memo: "string", sequence: "string", destination: "string", destinationTag: "number",
-  Destination: "string", Amount: "string", DestinationTag: "number", requested: "Record<string, unknown>", txBlob: "string", walletUrl: "string", info: "{ name: string; chains: string[] }",
+  Destination: "string", Amount: "string", DestinationTag: "number", requested: "Record<string, unknown>", txBlob: "string", walletUrl: "string", info: "{ name: string }",
   xrplSigner: 'import("byow-protocol/xrpl/wallet").XrplSigner', xrplNetwork: 'import("byow-protocol/xrpl/wallet").XrplNetwork', evmSigner: 'import("byow-protocol/evm/wallet").EvmSigner', evmNetwork: 'import("byow-protocol/evm/wallet").EvmNetwork',
   review: 'import("byow-protocol/wallet").Review', profiles: 'import("byow-protocol").Profile[]', wallet: 'import("byow-protocol").ByowWallet', http: 'typeof import("node:http")',
   viemChain: 'import("viem").Chain', createWalletClient: 'typeof import("viem").createWalletClient', custom: 'typeof import("viem").custom', BrowserProvider: 'typeof import("ethers").BrowserProvider', injected: 'typeof import("@wagmi/core").injected',

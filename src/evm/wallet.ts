@@ -362,6 +362,7 @@ export function evmHandlers(o: EvmWalletOptions): HandlerSet {
   };
 
   return {
+    chains: o.signer.chains,
     handlers: { [EVM_CONNECT]: connect, [EVM_SIGN_MESSAGE]: signMessage, [EVM_SIGN_TYPED_DATA]: signTypedData, [EVM_SEND]: send },
     transactions: { [EVM_FAMILY]: "*" },
   };

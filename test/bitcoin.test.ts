@@ -143,8 +143,7 @@ const signerOf = (kind?: AddressKind): BitcoinSigner => {
 function wallet(o: Partial<BitcoinWalletOptions> & { approve?: boolean; kind?: AddressKind; noNetwork?: boolean } = {}) {
   const shown: SignView[] = [];
   const review: Review = { connect: async () => o.approve ?? true, sign: async (v) => (shown.push(v), o.approve ?? true) };
-  const chains = [CHAIN, BITCOIN];
-  const core = createWalletCore({ info: { name: "Bitcoin Wallet", chains }, ...bitcoinHandlers({ signer: signerOf(o.kind), review, ...(o.noNetwork ? {} : { network: network() }), ...o }) });
+  const core = createWalletCore({ info: { name: "Bitcoin Wallet" }, ...bitcoinHandlers({ signer: signerOf(o.kind), review, ...(o.noNetwork ? {} : { network: network() }), ...o }) });
   return { core, shown };
 }
 const site = (core: Parameters<typeof direct>[0]) => new ByowWallet(direct(core, SITE), { profiles: [bitcoinVerified({ origin: SITE })] });
@@ -239,6 +238,13 @@ describe("verifySignIn", () => {
 
   it("SECURITY: a stranger's valid signature with the stranger's key is not you", async () => {
     expect(verifySignIn(await proofBy(OTHER_KEY), want())).toEqual({ ok: false, reason: "the signature does not verify" });
+  });
+
+  it("SECURITY: your own good proof beside somebody else's address signs you in as nobody", async () => {
+    const me = { chain: CHAIN, address: await addressOf(KEY), proof: await proofBy(KEY) };
+    const server = { profiles: [bitcoinVerified({ origin: SITE })], chains: [CHAIN], challenge: NONCE };
+    expect(await verifyAccount(me, server)).toMatchObject({ ok: true, address: me.address });
+    expect(await verifyAccount({ ...me, address: await addressOf(OTHER_KEY) }, server)).toMatchObject({ ok: false, reason: expect.stringContaining("different address than the one returned") });
   });
 
   it("SECURITY: nor for an address that shows only the hash of its key: the key a signature brings has to be that one", () => {

@@ -393,6 +393,7 @@ export function bitcoinHandlers(o: BitcoinWalletOptions): HandlerSet {
   };
 
   return {
+    chains: o.signer.chains,
     handlers: { [BITCOIN_CONNECT]: connect, [BITCOIN_SIGN_MESSAGE]: signMessage, ...(o.network ? { [BITCOIN_SEND]: send } : {}), [BITCOIN_SIGN_PSBT]: signPsbt },
     transactions: { [BITCOIN_FAMILY]: "*" },
   };

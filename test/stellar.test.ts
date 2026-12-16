@@ -239,7 +239,7 @@ describe("checkSignedTx", () => {
 function wallet(o: Partial<StellarWalletOptions> & { approve?: boolean } = {}) {
   const shown: SignView[] = [];
   const review: Review = { connect: async () => o.approve ?? true, sign: async (v) => (shown.push(v), o.approve ?? true) };
-  const core = createWalletCore({ info: { name: "Stellar Wallet", chains: [CHAIN, "stellar:pubnet"] }, ...stellarHandlers({ signer: seedSigner(me.seed, [CHAIN, "stellar:pubnet"]), review, ...o }) });
+  const core = createWalletCore({ info: { name: "Stellar Wallet" }, ...stellarHandlers({ signer: seedSigner(me.seed, [CHAIN, "stellar:pubnet"]), review, ...o }) });
   return { core, shown };
 }
 const site = (core: Parameters<typeof direct>[0], opts: object = {}) => new ByowWallet(direct(core, SITE), { profiles: [stellarVerified({ origin: SITE, ...opts })] });

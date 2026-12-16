@@ -1,6 +1,6 @@
 // What every family's review screen shares: messages as rows, and several families behind one screen.
 import { describe, expect, it } from "vitest";
-import { combine, createWalletCore, messageRows, type Review } from "../src/wallet/index.js";
+import { combine, createWalletCore, messageRows, type HandlerSet, type Review } from "../src/wallet/index.js";
 import type { XrplReview } from "../src/xrpl/wallet.js";
 
 const bytes = (s: string) => new TextEncoder().encode(s);
@@ -37,6 +37,17 @@ describe("combine", () => {
 
   it("refuses two sets that define the same method: one of them would silently lose", () => {
     expect(() => combine(set("aaa"), set("aaa"))).toThrow(/aaa_connect/);
+  });
+
+  it("knows its chains from its signers, and says when it starts, not when a site asks, that it has been told of one that nobody can sign for", () => {
+    const on = (family: string, ...chains: string[]) => ({ ...set(family), chains });
+    const chains = (o: object, ...sets: HandlerSet[]) => createWalletCore({ info: { name: "W", ...o }, ...combine(...sets) }).manifest.chains;
+    expect(chains({}, on("aaa", "aaa:1", "aaa:2"), on("bbb", "bbb:1"))).toEqual(["aaa:1", "aaa:2", "bbb:1"]);
+    expect(chains({ chains: ["bbb:1", "aaa:2"] }, on("aaa", "aaa:1", "aaa:2"), on("bbb", "bbb:1"))).toEqual(["bbb:1", "aaa:2"]); // fewer, or in another order
+    expect(() => chains({ chains: ["aaa:1", "aaa:3"] }, on("aaa", "aaa:1"))).toThrow(/aaa:3.*signers/);
+    // A set that does not say leaves it to `info`, which then has to.
+    expect(chains({ chains: ["aaa:1", "bbb:9"] }, on("aaa", "aaa:1"), set("bbb"))).toEqual(["aaa:1", "bbb:9"]);
+    expect(() => chains({}, on("aaa", "aaa:1"), set("bbb"))).toThrow(/chains/);
   });
 });
 

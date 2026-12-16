@@ -66,8 +66,8 @@ export interface WalletInfoInput {
   name: string;
   icon?: string;
   description?: string;
-  /** CAIP-2 chains this wallet can act on. */
-  chains: string[];
+  /** CAIP-2 chains this wallet can act on. Default: every chain that its signers have. */
+  chains?: string[];
 }
 
 export interface WalletCoreOptions {
@@ -76,6 +76,8 @@ export interface WalletCoreOptions {
   handlers: Record<string, Handler>;
   /** Per chain family, the transaction types this wallet signs. A profile's handler set supplies it. */
   transactions?: Record<string, "*" | string[]>;
+  /** The chains the handlers can sign for. A profile's handler set supplies it. */
+  chains?: readonly string[];
   /** Wallet-side policy: return false to refuse a site outright. Default: any site may ask (the user still approves). */
   allowSite?: (origin: string | null) => boolean;
   /**
@@ -132,7 +134,10 @@ export function createWalletCore(options: WalletCoreOptions): WalletCore {
   const handlers = options.handlers;
   // Parse our own manifest through the same strict parser a site will use: a wallet author finds
   // out in development, not from a stranger's console, that their manifest is invalid.
+  const unsigned = options.chains && options.info.chains?.find((c) => !options.chains!.includes(c));
+  if (unsigned) throw new TypeError(`info.chains lists ${unsigned}, and none of this wallet's signers has it`);
   const manifest = parseManifest({
+    chains: options.chains,
     ...options.info,
     methods: [...new Set([CORE_INFO, ...Object.keys(handlers)])],
     versions: [...SUPPORTED_VERSIONS],
