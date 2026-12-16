@@ -49,7 +49,7 @@ describe("isShallow", () => {
       expect(isShallow(b), hex).toBe(true);
     }
     expect(read).toBeGreaterThan(1500); // most single changes land in an amount or a key, and leave a transaction
-  });
+  }, 60_000); // six thousand trips through the codec, which take a small machine five seconds. How long the walk itself takes is tested below
 
   it("counts levels as the ledger does", () => {
     const nested = (n: number) => bytes("EA".repeat(n) + "E1".repeat(n));
