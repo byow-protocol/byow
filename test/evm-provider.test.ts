@@ -12,6 +12,7 @@ import { ByowError, ByowWallet, newChallenge, verifyAccount, type AnnouncedWalle
 import { decodeTx, fromHex } from "../src/evm/encoding.js";
 import { discoverInjectedWallets, injectedCarrier } from "../src/evm/injected.js";
 import { eip1193Provider } from "../src/evm/provider.js";
+import { keySigner } from "../src/evm/signer.js";
 import { evmVerified } from "../src/evm/verify.js";
 import { xrpl } from "../src/xrpl/profile.js";
 import { CHAIN, KEY, ME, OTHER, SHOP, SITE, chainOf, direct, evmWallet, network } from "./support/evm.js";
@@ -105,6 +106,72 @@ describe("viem", () => {
   });
 });
 
+describe("what real apps send, and what real wallets do (a compatibility check, December 2026)", () => {
+  it("an error from the chain reaches a viem app as it was, and not as a method it never called", async () => {
+    const rpc = chainOf(CHAIN, { eth_sendRawTransaction: () => Promise.reject(Object.assign(new Error("insufficient funds"), { code: -32000 })), eth_getTransactionByHash: null });
+    const provider = eip1193Provider(new ByowWallet(direct(evmWallet().core), { profiles: [evmVerified({ origin: SITE })] }), { chains: { [CHAIN]: rpc } });
+    const client = createWalletClient({ chain: testnet, transport: custom(provider) });
+    const [account] = await client.requestAddresses();
+    // On this code viem tries wallet_sendTransaction, and goes back to the first error only when told that there is no such method.
+    await expect(client.sendTransaction({ account: account!, to: SHOP as never, value: 1n })).rejects.toThrow(/insufficient funds/);
+  });
+
+  it("takes a transaction with gasLimit, and numbers with zeros in front", async () => {
+    const { provider, sent } = setup();
+    await provider.request({ method: "eth_requestAccounts" });
+    await provider.request({ method: "eth_sendTransaction", params: [{ from: ME, to: SHOP, gasLimit: "0x05208", value: "0x00", nonce: 7 }] });
+    expect(sent.at(-1).params.tx).toEqual({ from: ME, to: SHOP, gas: "0x5208", value: "0x0", nonce: "0x7" });
+  });
+
+  it("connects on whichever of the app's chains the wallet has, and does not switch to one that it has not", async () => {
+    const flareOnly = evmWallet({ chains: ["eip155:14"], signer: keySigner(KEY, ["eip155:14"]) });
+    const provider = eip1193Provider(new ByowWallet(direct(flareOnly.core), { profiles: [evmVerified({ origin: SITE })] }), { chains: { [CHAIN]: chainOf(CHAIN), "eip155:14": chainOf("eip155:14") } });
+    const seen: unknown[] = [];
+    provider.on("chainChanged", (id) => seen.push(id));
+    expect(await provider.request({ method: "eth_chainId" })).toBe("0x161c28");
+    expect(await provider.request({ method: "eth_requestAccounts" })).toEqual([ME]);
+    expect([await provider.request({ method: "eth_chainId" }), seen]).toEqual(["0xe", ["0xe"]]);
+    await expect(provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0x161c28" }] })).rejects.toMatchObject({ code: 4901 });
+    expect(await provider.request({ method: "eth_chainId" })).toBe("0xe");
+    // With nobody connected, or a wallet that was never asked, there is nothing to hold it to.
+    await provider.request({ method: "wallet_revokePermissions", params: [{ eth_accounts: {} }] });
+    await expect(provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0x161c28" }] })).resolves.toBeNull();
+  });
+
+  /** An extension that does what it is told, with whatever is put in `over`. */
+  const extension = (over: Record<string, (params: any[]) => unknown>, start = 1) => {
+    let chain = start;
+    const calls: string[] = [];
+    const base: Record<string, (params: any[]) => unknown> = {
+      eth_chainId: () => "0x" + chain.toString(16),
+      eth_requestAccounts: () => [ME.toLowerCase()],
+      wallet_switchEthereumChain: ([{ chainId }]) => ((chain = Number(chainId)), null),
+      eth_signTypedData_v4: ([, text]) => privateKeyToAccount(KEY as never).signTypedData(JSON.parse(text)),
+    };
+    return { calls, move: (id: number) => (chain = id), provider: { request: async ({ method, params }: { method: string; params?: any }) => (calls.push(method), (over[method] ?? base[method] ?? (() => { throw Object.assign(new Error("no"), { code: 4200 }); }))(params ?? [])) } };
+  };
+  const through = (provider: any) => new ByowWallet(injectedCarrier(provider, "X", { origin: () => SITE }), { profiles: [evmVerified({ origin: SITE })] });
+
+  it("spells out the domain's type for an extension: some take a missing one for an empty one", async () => {
+    let got: any;
+    const e = extension({ eth_signTypedData_v4: ([, text]) => ((got = JSON.parse(text)), privateKeyToAccount(KEY as never).signTypedData(got)) }, 1449000);
+    await expect(through(e.provider).request("eth_signTypedData_v4", { chain: CHAIN, typedData })).resolves.toMatchObject({ address: ME });
+    expect(got.types.EIP712Domain).toEqual([{ name: "name", type: "string" }, { name: "chainId", type: "uint256" }]);
+  });
+
+  it("gives an extension a moment to have switched, and reads the code that others wrap", async () => {
+    const slow = extension({ wallet_switchEthereumChain: ([{ chainId }]) => (setTimeout(() => slow.move(Number(chainId)), 120), null) });
+    await expect(through(slow.provider).request("eth_signTypedData_v4", { chain: CHAIN, typedData })).resolves.toMatchObject({ address: ME });
+    const wrapped = (code: number) => () => { throw Object.assign(new Error("Internal JSON-RPC error."), { code: -32603, data: { originalError: { code } } }); };
+    const no = extension({ wallet_switchEthereumChain: wrapped(4001) });
+    await expect(through(no.provider).request("eth_signTypedData_v4", { chain: CHAIN, typedData })).rejects.toMatchObject({ code: "user_rejected" });
+    expect(no.calls).not.toContain("wallet_addEthereumChain"); // a person who has said no is not asked another way
+    let known = false;
+    const unknown = extension({ wallet_addEthereumChain: () => ((known = true), unknown.move(1449000), null), wallet_switchEthereumChain: () => (known ? null : wrapped(4902)()) });
+    await expect(through(unknown.provider).request("eth_signTypedData_v4", { chain: CHAIN, typedData })).resolves.toMatchObject({ address: ME });
+  });
+});
+
 describe("wagmi", () => {
   it("takes the provider as a connector: connects, signs, sends, switches chain and disconnects", async () => {
     vi.stubGlobal("window", new EventTarget()); // it looks for a provider only where there is one
@@ -181,7 +248,7 @@ describe("eip1193Provider", () => {
     await expect(provider.request({ method: "personal_sign", params: ["0x6869", ME] })).rejects.toMatchObject({ code: 4100 });
     await provider.request({ method: "eth_requestAccounts" });
     for (const method of ["eth_sign", "eth_signTransaction", "eth_signTypedData", "eth_signTypedData_v3", "wallet_sendCalls", "wallet_getCapabilities", "personal_unlockAccount"]) {
-      await expect(provider.request({ method, params: [] }), method).rejects.toMatchObject({ code: 4200 });
+      await expect(provider.request({ method, params: [] }), method).rejects.toMatchObject({ code: -32601 });
     }
     await expect(provider.request({ method: "eth_sendTransaction", params: [{ from: OTHER, to: SHOP }] })).rejects.toMatchObject({ code: 4100 });
     expect(rpc.calls.map((c) => c.method)).toEqual([]);

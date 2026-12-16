@@ -50,7 +50,7 @@ export interface EvmSigner {
   send?(chain: string, tx: EvmTx): Promise<{ hash: string }>;
 }
 
-/** The only things a network adapter may supply. It never sees or rewrites what the site asked for. */
+/** The only things a network adapter may supply. It is shown what the site asked for, to work out the gas, and can change none of it. */
 export interface EvmFill {
   nonce: bigint;
   gas: bigint;
@@ -100,6 +100,10 @@ export const formatCoin = (wei: bigint, chain: string): string => `${formatUnits
 /** Fields this wallet can show. A field outside this list is refused, not ignored: the site meant something by it. */
 const SHOWN = new Set(["to", "value", "data", "gas", "gasPrice", "maxFeePerGas", "maxPriorityFeePerGas", "nonce", "type", "accessList", "from", "chainId"]);
 
+function onlyKnown(tx: EvmTx): void {
+  for (const k of Object.keys(tx)) if (!SHOWN.has(k)) unsupported(`tx.${k.slice(0, 40)} is not something this wallet can show you`);
+}
+
 const TRANSFER = "0xa9059cbb"; // transfer(address,uint256)
 const APPROVE = "0x095ea7b3"; // approve(address,uint256)
 
@@ -116,7 +120,7 @@ type Token = { symbol: string; decimals: number } | null;
  * plain statement that the wallet cannot tell what it does. Nothing the site sent is left out.
  */
 export function describeTx(tx: EvmTx, chain: string, token: Token = null): Row[] {
-  for (const k of Object.keys(tx)) if (!SHOWN.has(k)) unsupported(`tx.${k.slice(0, 40)} is not something this wallet can show you`);
+  onlyKnown(tx);
   const value = parseQuantity(tx.value) ?? 0n;
   const data = tx.data ?? "0x";
   const rows: Row[] = [];
@@ -172,7 +176,7 @@ export function describeTypedData(td: TypedData, chain: string): Row[] {
   }
   if (td.domain.chainId === undefined) rows.push({ label: "Network", value: "Any: the message names none" });
   hashTypedData(td, (path, _type, value) => {
-    if (rows.length >= 200) unsupported("This wallet cannot show a message this long.");
+    if (rows.length >= 2000) unsupported("This wallet cannot show a message this long."); // an order for eight things is already some five hundred values
     const r = text(value);
     rows.push({ label: path, value: r.value, ...("warn" in r && r.warn ? { warn: r.warn } : {}) });
   });
@@ -225,7 +229,7 @@ export function evmHandlers(o: EvmWalletOptions): HandlerSet {
     assertWanted(ctx, now);
     if (p.challenge === undefined) return { address: acct.address };
     // The wallet writes the origin it saw. The site never supplies it, so a proof cannot be collected for use elsewhere.
-    const message = signInText({ origin: ctx.origin!, blockchain: EVM_ACCOUNT_NAME, address: acct.address, reference: p.chain.slice(EVM_FAMILY.length + 1), challenge: p.challenge, issuedAt: new Date(now()).toISOString() });
+    const message = signInText({ origin: ctx.origin!, ...(ctx.link ? { link: ctx.link } : {}), blockchain: EVM_ACCOUNT_NAME, address: acct.address, reference: p.chain.slice(EVM_FAMILY.length + 1), challenge: p.challenge, issuedAt: new Date(now()).toISOString() });
     return { address: acct.address, proof: { message, signature: await sign(acct, hashMessage(message), { kind: "message", chain: p.chain, message: utf8(message) }) } };
   };
 
@@ -233,7 +237,7 @@ export function evmHandlers(o: EvmWalletOptions): HandlerSet {
     const p = validateMessageParams(params);
     supported(p.chain);
     const message = p.message !== undefined ? utf8(p.message) : fromHex(p.data!);
-    assertOwnSignIn(new TextDecoder().decode(message), ctx.origin);
+    assertOwnSignIn(new TextDecoder().decode(message), ctx.origin, ctx.link);
     const acct = await account(p.chain);
     if (!(await o.review.sign({ what: "message", ...who(ctx), chain: p.chain, network: evmChainName(p.chain), address: acct.address, ...(p.account ? { askedAccount: p.account } : {}), rows: messageRows(message) }))) throw declined();
     assertWanted(ctx, now);
@@ -262,6 +266,7 @@ export function evmHandlers(o: EvmWalletOptions): HandlerSet {
 
   /** What the site's own fields already rule out, before anybody is asked anything. */
   const refuseOutright = (chain: string, tx: EvmTx): void => {
+    onlyKnown(tx); // whatever `describe` makes of it: a field this kit does not know would be left out of what is signed
     const set = (k: keyof EvmTx) => parseQuantity(tx[k]);
     if ((set("type") ?? 0n) > 2n) unsupported("This wallet does not sign that type of transaction.");
     const [most, tip] = [set("gasPrice") ?? set("maxFeePerGas"), set("maxPriorityFeePerGas")];
@@ -286,14 +291,14 @@ export function evmHandlers(o: EvmWalletOptions): HandlerSet {
     const gas = num(set("gas") ?? fill.gas, 1n << 40n);
     const base = { chainId: evmChainId(chain), nonce, gas, to: tx.to === undefined ? null : tx.to, value: set("value") ?? 0n, data: (tx.data ?? "0x").toLowerCase(), accessList: tx.accessList ?? [] };
     // 1559 unless the site chose the older kind, or the network has no such fees.
-    const old = set("gasPrice") !== undefined || type === 0n || type === 1n || (type === undefined && set("maxFeePerGas") === undefined && fill.maxFeePerGas === undefined);
+    const old = set("gasPrice") !== undefined || type === 0n || type === 1n || (type === undefined && set("maxFeePerGas") === undefined && set("maxPriorityFeePerGas") === undefined && fill.maxFeePerGas === undefined);
     if (old) return { ...base, type: type === 1n || tx.accessList?.length ? 1 : 0, gasPrice: num(set("gasPrice") ?? fill.gasPrice ?? fill.maxFeePerGas, 1n << 128n) };
     let maxFeePerGas = num(set("maxFeePerGas") ?? fill.maxFeePerGas, 1n << 128n);
     let tip = num(set("maxPriorityFeePerGas") ?? fill.maxPriorityFeePerGas, 1n << 128n);
+    // The network's maximum has room for its own tip. When the site chose another, that is the one there has to be room for.
+    if (set("maxFeePerGas") === undefined && set("maxPriorityFeePerGas") !== undefined) maxFeePerGas = num(maxFeePerGas - num(fill.maxPriorityFeePerGas, maxFeePerGas) + tip, 1n << 128n);
     if (tip > maxFeePerGas) {
-      // Whichever of the two the site left to us gives way. The ceiling still holds.
       if (set("maxPriorityFeePerGas") === undefined) tip = maxFeePerGas;
-      else maxFeePerGas += tip; // refuseOutright has seen to the case where the site set both
     }
     return { ...base, type: 2, maxFeePerGas, maxPriorityFeePerGas: tip };
   };

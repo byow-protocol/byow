@@ -25,12 +25,16 @@ const DOMAIN_FIELDS: readonly TypedDataField[] = [
   { name: "verifyingContract", type: "address" },
   { name: "salt", type: "bytes32" },
 ];
+/** Chains built on cosmos/evm, the XRPL EVM among them, sign their own transactions as typed data whose domain has these two as text. */
+const AS_TEXT = ["verifyingContract", "salt"];
 
 const bad = (why: string): never => {
   throw new ByowError("bad_params", `typedData: ${why}`);
 };
 
 const NAME_RE = /^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/;
+/** The standard says an identifier. Apps in wide use put a colon in theirs, and other libraries let them. */
+const TYPE_NAME_RE = /^[A-Za-z_$][A-Za-z0-9_$:]{0,127}$/;
 const ATOMIC_RE = /^(?:address|bool|string|bytes|bytes([1-9]|[12]\d|3[0-2])|u?int(\d{1,3}))$/;
 
 /** "Mail[2][]" is an array of unknown length of arrays of 2 Mail. null when it is not an array. */
@@ -55,7 +59,7 @@ export function parseTypedData(x: unknown): TypedData {
   if (typeof primaryType !== "string" || primaryType === DOMAIN) return bad("primaryType must name the type of the message");
   const out: Record<string, TypedDataField[]> = Object.create(null);
   for (const [name, list] of Object.entries(types)) {
-    if (!NAME_RE.test(name) || ATOMIC_RE.test(name)) bad(`${name.slice(0, 40)} is not a type name`);
+    if (!TYPE_NAME_RE.test(name) || ATOMIC_RE.test(name)) bad(`${name.slice(0, 40)} is not a type name`);
     if (!Array.isArray(list)) bad(`${name} must be a list of fields`);
     const seen = new Set<string>();
     out[name] = (list as unknown[]).map((f) => {
@@ -68,7 +72,7 @@ export function parseTypedData(x: unknown): TypedData {
   out[DOMAIN] ??= DOMAIN_FIELDS.filter((f) => domain[f.name] !== undefined);
   for (const f of out[DOMAIN]) {
     const known = DOMAIN_FIELDS.find((k) => k.name === f.name);
-    if (!known || known.type !== f.type) bad(`the domain has no field ${f.name} of type ${f.type.slice(0, 40)}`);
+    if (!known || (known.type !== f.type && !(f.type === "string" && AS_TEXT.includes(f.name)))) bad(`the domain has no field ${f.name} of type ${f.type.slice(0, 40)}`);
   }
   // A domain field its type leaves out is shown to nobody and signed by nobody: the site thinks it bound something it did not.
   for (const k of Object.keys(domain)) if (!out[DOMAIN].some((f) => f.name === k)) bad(`domain.${k.slice(0, 40)} is not covered by the domain's type`);
@@ -110,7 +114,8 @@ function encodeValue(type: string, v: unknown, types: TypedData["types"], at: st
     return keccak(concat(...v.map((x, i) => encodeValue(array.item, x, types, `${at}[${i}]`, visit))));
   }
   if (Object.hasOwn(types, type)) return hashStruct(type, v, types, at, visit);
-  visit(at, type, v);
+  const whole = /^u?int/.test(type) ? integer(v, at) : null;
+  visit(at, type, whole === null ? v : whole.toString()); // a number is shown as one, however it was written
   if (type === "string") return typeof v === "string" ? keccak(utf8(v)) : bad(`${at} must be text`);
   if (type === "bytes") return isHex(v) ? keccak(fromHex(v)) : bad(`${at} must be 0x-prefixed hex`);
   if (type === "bool") return typeof v === "boolean" ? word(v ? 1n : 0n) : bad(`${at} must be true or false`);
@@ -122,7 +127,7 @@ function encodeValue(type: string, v: unknown, types: TypedData["types"], at: st
   }
   const signed = type.startsWith("int");
   const bits = BigInt(type.slice(signed ? 3 : 4) || "0");
-  const n = integer(v, at);
+  const n = whole!;
   const [min, max] = signed ? [-(1n << (bits - 1n)), (1n << (bits - 1n)) - 1n] : [0n, (1n << bits) - 1n];
   if (n < min || n > max) return bad(`${at} does not fit ${type}`);
   return word(n < 0n ? (1n << 256n) + n : n);
@@ -141,12 +146,30 @@ function hashStruct(type: string, v: unknown, types: TypedData["types"], at: str
 
 const NOTHING: Visit = () => {};
 
+/** Typed data as a developer writes it (JSON text, bigints, fields left undefined) as the plain JSON that travels. */
+export function plainTypedData(x: unknown): unknown {
+  if (typeof x === "string") {
+    try {
+      return JSON.parse(x); // the EIP-1193 form is JSON text
+    } catch {
+      return bad("is text that is not JSON");
+    }
+  }
+  const plain = (v: unknown): unknown => {
+    if (typeof v === "bigint") return v.toString();
+    if (Array.isArray(v)) return v.map(plain);
+    if (isPlainObject(v) && Object.prototype.toString.call(v) === "[object Object]") return Object.fromEntries(Object.entries(v).flatMap(([k, y]) => (y === undefined ? [] : [[k, plain(y)]])));
+    return v;
+  };
+  return plain(x);
+}
+
 /**
  * The 32 bytes to sign, from typed data as a site writes it. Throws bad_params when it is malformed. `visit` sees every value of
  * the message the hash covers, and only those: show these, not the object.
  */
 export function hashTypedData(typedData: unknown, visit: Visit = NOTHING): Uint8Array {
-  const td = parseTypedData(typedData);
+  const td = parseTypedData(plainTypedData(typedData));
   const domain = hashStruct(DOMAIN, td.domain, td.types, "domain", NOTHING);
   return keccak(concat(Uint8Array.of(0x19, 0x01), domain, hashStruct(td.primaryType, td.message, td.types, "", visit)));
 }

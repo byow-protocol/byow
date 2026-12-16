@@ -73,9 +73,14 @@ export async function sendRaw(ask: Ask, raw: string): Promise<string> {
  * their own, so the chain of causes is searched.
  */
 export function isRevert(e: unknown): boolean {
-  for (let x = e as { code?: unknown; message?: unknown; data?: unknown; cause?: unknown } | undefined, i = 0; x && typeof x === "object" && i < 6; x = x.cause as typeof x, i++) {
-    if (x.code === 3) return true;
-    if (typeof x.message === "string" && /revert|invalid opcode|out of gas|stack underflow/i.test(x.message)) return true;
+  type Wrapped = { code?: unknown; message?: unknown; cause?: unknown; info?: { error?: unknown } };
+  for (let x = e as Wrapped | undefined, i = 0; x && typeof x === "object" && i < 6; i++) {
+    const inner = x.info?.error as Wrapped | undefined; // where ethers keeps what the node said. Its own words are "missing revert data" for a rate limit too
+    if (!inner) {
+      if (x.code === 3) return true;
+      if (typeof x.message === "string" && /revert|invalid opcode|out of gas|stack underflow/i.test(x.message)) return true;
+    }
+    x = inner ?? (x.cause as Wrapped | undefined);
   }
   return false;
 }

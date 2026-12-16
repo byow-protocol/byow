@@ -8,7 +8,7 @@
 import { ByowError, isPlainObject, type Profile } from "../protocol.js";
 import { TEXT_CHALLENGE_RE } from "../signin.js";
 import { MAX_UINT256, checksumAddress, isAddress, isHex, parseQuantity, sameAddress, toHex, toQuantity, word } from "./encoding.js";
-import { hashTypedData, parseTypedData, typedDataChainId, type TypedData, type TypedDataField } from "./typed-data.js";
+import { hashTypedData, parseTypedData, plainTypedData, typedDataChainId, type TypedData, type TypedDataField } from "./typed-data.js";
 
 export { checksumAddress, hashMessage, isAddress } from "./encoding.js";
 export { hashTypedData, parseTypedData, type TypedData, type TypedDataField } from "./typed-data.js";
@@ -28,7 +28,7 @@ export interface EvmChain {
   /** A public endpoint the chain's own operator publishes. Only where a wallet is likely not to know the chain. */
   rpc?: string;
   explorer?: string;
-  /** A transaction fee this wallet kit will not go above by default, in whole coins. Default 1. */
+  /** A transaction fee this wallet kit will not go above by default, in whole coins. Default 1, which is too low where a coin is worth little. */
   feeCeiling?: number;
   /** A rollup of the OP Stack charges for the data it posts to Ethereum on top of gas, an amount no transaction can cap. */
   dataFee?: true;
@@ -42,6 +42,8 @@ export const EVM_CHAINS: Readonly<Record<string, EvmChain>> = {
   "eip155:1": { name: "Ethereum", coin: "ETH" },
   "eip155:10": { name: "OP Mainnet", coin: "ETH", dataFee: true },
   "eip155:56": { name: "BNB Smart Chain", coin: "BNB" },
+  "eip155:199": { name: "BitTorrent Chain", coin: "BTT", feeCeiling: 10_000 },
+  "eip155:369": { name: "PulseChain", coin: "PLS", feeCeiling: 10_000 },
   "eip155:137": { name: "Polygon", coin: "POL", feeCeiling: 50 },
   "eip155:8453": { name: "Base", coin: "ETH", dataFee: true },
   "eip155:42161": { name: "Arbitrum One", coin: "ETH" },
@@ -220,13 +222,6 @@ const quantity = (v: unknown, name: string): unknown => {
   return toQuantity(BigInt(v));
 };
 
-const decimals = (v: unknown): unknown => {
-  if (typeof v === "bigint") return v.toString();
-  if (Array.isArray(v)) return v.map(decimals);
-  if (isPlainObject(v) && Object.prototype.toString.call(v) === "[object Object]") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, decimals(x)]));
-  return v;
-};
-
 export function prepareParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
   if (method === EVM_SEND && isPlainObject(params.tx)) {
     const { input, ...tx } = params.tx; // some libraries call data `input`
@@ -235,17 +230,7 @@ export function prepareParams(method: string, params: Record<string, unknown>): 
     for (const k of QUANTITIES) if (tx[k] !== undefined) tx[k] = quantity(tx[k], k);
     return { ...params, tx };
   }
-  if (method === EVM_SIGN_TYPED_DATA) {
-    let { typedData } = params;
-    if (typeof typedData === "string") {
-      try {
-        typedData = JSON.parse(typedData); // the EIP-1193 form is JSON text
-      } catch {
-        badParams("typedData is text that is not JSON");
-      }
-    }
-    return { ...params, typedData: decimals(typedData) };
-  }
+  if (method === EVM_SIGN_TYPED_DATA) return { ...params, typedData: plainTypedData(params.typedData) };
   if (method === EVM_SIGN_MESSAGE && params.data instanceof Uint8Array) return { ...params, data: toHex(params.data) };
   return params;
 }

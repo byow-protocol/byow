@@ -5,7 +5,7 @@
 // have a key, and says so when it needed to ask.
 
 import { ByowError, type Profile } from "../protocol.js";
-import { checkSignInText, expectedOrigin } from "../signin.js";
+import { checkSignInText, expectation, type SignInOptions } from "../signin.js";
 import { checksumAddress, concat, decodeTx, fromHex, hashMessage, isAddress, isHex, parseQuantity, recoverAddress, sameAddress, toHex, word, type DecodedTx } from "./encoding.js";
 import {
   EVM_ACCOUNT_NAME,
@@ -77,11 +77,13 @@ export async function verifySignature(address: string, hash: Uint8Array, signatu
 // ---------------------------------------------------------------------------------------------
 // Sign-in
 
-export type SignInCheck = { ok: true; address: string; by: "key" | "contract"; /** When the wallet says it signed, unix seconds. */ iat: number } | { ok: false; reason: string };
+export type SignInCheck = { ok: true; address: string; by: "key" | "contract"; /** When the wallet says it signed, unix seconds. */ iat: number; /** Where the answer went, when the sign-in came by link. */ link?: string } | { ok: false; reason: string };
 
 export interface SignInExpectation {
   /** The origin YOU serve, or a list of them. Never read it from the request. */
   origin: string | readonly string[];
+  /** Where YOUR links send their answers: your return page's URL, your mailbox's URL. Absent: you take no sign-ins by link (SPEC 8.7). */
+  links?: readonly string[];
   chain: string;
   /** The nonce YOU issued. Single use: delete it before you call this. */
   challenge: string;
@@ -105,6 +107,7 @@ export async function verifySignIn(proof: unknown, want: SignInExpectation): Pro
   if (!isAddress(address)) return no("the sign-in text names no address");
   const text = checkSignInText(message, {
     origin: want.origin,
+    ...(want.links ? { links: want.links } : {}),
     blockchain: EVM_ACCOUNT_NAME,
     address: checksumAddress(address),
     reference: want.chain.slice(EVM_FAMILY.length + 1),
@@ -114,7 +117,7 @@ export async function verifySignIn(proof: unknown, want: SignInExpectation): Pro
   });
   if (!text.ok) return no(text.reason);
   const signed = await verifySignature(address, hashMessage(message), signature, want);
-  return signed.ok ? { ok: true, address: checksumAddress(address), by: signed.by, iat: text.iat } : no(signed.reason);
+  return signed.ok ? { ok: true, address: checksumAddress(address), by: signed.by, iat: text.iat, ...(text.link ? { link: text.link } : {}) } : no(signed.reason);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -201,7 +204,7 @@ export async function checkPayment(hash: string, want: PaymentExpectation): Prom
   const head = parseQuantity(await ask("eth_blockNumber", []));
   if (block === null || head === null) throw new Error("the rpc did not say which block it is in");
   const confirmations = Number(head - block) + 1;
-  if (confirmations < (want.confirmations ?? 1)) return no(`${confirmations} of ${want.confirmations} confirmations`, true);
+  if (confirmations < (want.confirmations ?? 1)) return no(`${confirmations} of ${want.confirmations ?? 1} confirmations`, true);
 
   if (want.token === undefined) {
     const tx = (await ask("eth_getTransactionByHash", [hash])) as { from?: unknown; to?: unknown; value?: unknown } | null;
@@ -224,10 +227,7 @@ export async function checkPayment(hash: string, want: PaymentExpectation): Prom
 // ---------------------------------------------------------------------------------------------
 // The checking profile
 
-export interface EvmVerifiedOptions {
-  /** The origin(s) a proof must name. Default: this page's. A server has to say. */
-  origin?: string | readonly string[];
-  maxAgeSeconds?: number;
+export interface EvmVerifiedOptions extends SignInOptions {
   /** Where to ask about smart accounts, which have no key to check against. Without it their signatures are refused, with a reason that says so. */
   rpc?: RpcSource;
 }
@@ -245,15 +245,15 @@ export function evmVerified(opts: EvmVerifiedOptions = {}): Profile {
   return {
     ...evm,
     verifies: true,
-    async parseResult(method, result, params) {
+    async parseResult(method, result, params, via) {
       const chain = String(params.chain);
       if (method === EVM_CONNECT) {
         const r = parseConnectResult(result, params);
         // A proof nobody asked for is bound to no nonce of ours: drop it rather than hand on something unverified.
         if (params.challenge === undefined || r.proof === undefined) return { address: r.address };
-        const check = await verifySignIn(r.proof, { origin: expectedOrigin(opts.origin), chain, challenge: String(params.challenge), ...rpc, ...(opts.maxAgeSeconds === undefined ? {} : { maxAgeSeconds: opts.maxAgeSeconds }) });
+        const check = await verifySignIn(r.proof, { ...expectation(opts, params, via), ...rpc });
         if (!check.ok) return fail(check.reason);
-        return check.address === r.address ? r : fail("the proof is for a different account than the one returned");
+        return check.address === r.address ? { ...r, ...(check.link ? { link: check.link } : {}) } : fail("the proof is for a different account than the one returned");
       }
       if (method === EVM_SEND) {
         const r = parseSendResult(result);

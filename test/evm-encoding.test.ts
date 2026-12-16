@@ -341,3 +341,43 @@ describe("typed data (EIP-712)", () => {
 it("the test key is the published one", () => {
   expect(ethersRecover(new Uint8Array(32), new SigningKey(KEY).sign(new Uint8Array(32)))).toBe(keyAddress(KEY));
 });
+
+describe("typed data that apps in wide use send", () => {
+  const same = (td: any) => expect(toHex(hashTypedData(td))).toBe(viemHashTypedData(td));
+
+  it("a colon in a type's name", () => {
+    same({ domain: { name: "Exchange", chainId: 42161 }, types: { "Transaction:Send": [{ name: "amount", type: "string" }] }, primaryType: "Transaction:Send", message: { amount: "1.5" } });
+    expect(() => hashTypedData({ domain: {}, types: { "A(b": [] }, primaryType: "A(b", message: {} })).toThrow(/not a type name/);
+  });
+
+  it("a transaction of the XRPL EVM's own kind, whose domain has its contract and salt as text", () => {
+    const td = {
+      types: {
+        EIP712Domain: [{ name: "name", type: "string" }, { name: "version", type: "string" }, { name: "chainId", type: "uint256" }, { name: "verifyingContract", type: "string" }, { name: "salt", type: "string" }],
+        Tx: [{ name: "chain_id", type: "string" }, { name: "fee", type: "Fee" }],
+        Fee: [{ name: "gas", type: "string" }],
+      },
+      primaryType: "Tx",
+      domain: { name: "Cosmos Web3", version: "1.0.0", chainId: 1449000, verifyingContract: "cosmos", salt: "0" },
+      message: { chain_id: "xrplevm_1449000-1", fee: { gas: "200000" } },
+    };
+    same(td);
+    const wrong = structuredClone(td);
+    wrong.types.EIP712Domain[0]!.type = "bytes32";
+    expect(() => hashTypedData(wrong)).toThrow(/the domain has no field/);
+  });
+
+  it("as a site writes it: JSON text, bigints, and fields left undefined", () => {
+    const td = { domain: { name: "Shop", version: undefined, chainId: 1n }, types: { T: [{ name: "n", type: "uint256" }] }, primaryType: "T", message: { n: 5n } };
+    const plain = { ...td, domain: { name: "Shop", chainId: 1 }, message: { n: "5" } };
+    expect(toHex(hashTypedData(td))).toBe(toHex(hashTypedData(plain)));
+    expect(toHex(hashTypedData(JSON.stringify(plain)))).toBe(toHex(hashTypedData(plain)));
+    expect(() => hashTypedData("{")).toThrow(/not JSON/);
+  });
+
+  it("a number is shown as one, however it was written", () => {
+    const seen: unknown[] = [];
+    hashTypedData({ domain: {}, types: { T: [{ name: "a", type: "uint256" }, { name: "b", type: "int8" }, { name: "c", type: "bytes1" }] }, primaryType: "T", message: { a: "0xff", b: -5, c: "0x05" } }, (path, _type, value) => seen.push([path, value]));
+    expect(seen).toEqual([["a", "255"], ["b", "-5"], ["c", "0x05"]]);
+  });
+});

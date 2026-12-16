@@ -3,6 +3,8 @@ import { privateKeyToAccount } from "viem/accounts";
 import { parseSiweMessage, validateSiweMessage } from "viem/siwe";
 import { verifyMessage } from "ethers";
 import { describe, expect, it, vi } from "vitest";
+import { isRevert } from "../src/evm/rpc.js";
+import { rpcNetwork } from "../src/evm/signer.js";
 import { SIGNATURE_VALIDATOR } from "../src/evm/validator.js";
 import { hashMessage, toHex } from "../src/evm/encoding.js";
 import { tokenTransfer, type EvmTx } from "../src/evm/profile.js";
@@ -281,4 +283,20 @@ it("tokenTransfer writes the call viem and ethers write", async () => {
   const { encodeFunctionData, erc20Abi } = await import("viem");
   expect(tokenTransfer(TOKEN, SHOP, 5_000_000n)).toEqual({ to: TOKEN, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [SHOP as never, 5_000_000n] }) });
   for (const args of [["nope", SHOP, 1n], [TOKEN, "nope", 1n], [TOKEN, SHOP, -1n], [TOKEN, SHOP, 1n << 256n]] as [string, string, bigint][]) expect(() => tokenTransfer(...args)).toThrow(expect.objectContaining({ code: "bad_params" }));
+});
+
+describe("what a node's words mean", () => {
+  it("a node that is out of breath has not said anything about a signature, whatever the client makes of it", () => {
+    // As ethers wraps a rate limit: its own message says "revert", and what the node said is inside.
+    const limited = Object.assign(new Error("missing revert data (action=\"call\")"), { code: "CALL_EXCEPTION", info: { error: { code: 429, message: "Too Many Requests" } } });
+    const reverted = Object.assign(new Error("missing revert data (action=\"call\")"), { code: "CALL_EXCEPTION", info: { error: { code: 3, message: "execution reverted" } } });
+    expect([isRevert(limited), isRevert(reverted), isRevert(new Error("execution reverted")), isRevert({ cause: { code: 3 } }), isRevert(new Error("timeout")), isRevert(null)]).toEqual([false, true, true, true, false, false]);
+  });
+
+  it("the older kind of transaction pays all of its gas price, so it gets today's price and not a maximum", async () => {
+    const rpc = chainOf(CHAIN, { eth_getTransactionCount: "0x7", eth_estimateGas: "0x5208", eth_getBlockByNumber: { baseFeePerGas: "0x4a817c800" }, eth_maxPriorityFeePerGas: "0x3b9aca00", eth_gasPrice: "0x4e3b29200" });
+    const fill = (type?: string) => rpcNetwork(rpc).fill(CHAIN, { from: ME, to: SHOP, ...(type ? { type } : {}) });
+    expect(await fill()).toEqual({ nonce: 7n, gas: 21_000n, maxFeePerGas: 41_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n });
+    for (const type of ["0x0", "0x1"]) expect(await fill(type)).toEqual({ nonce: 7n, gas: 21_000n, gasPrice: 21_000_000_000n });
+  });
 });

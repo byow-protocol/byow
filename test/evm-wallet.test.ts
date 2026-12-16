@@ -124,8 +124,8 @@ describe("who sets which field", () => {
   });
 
   it("a site that sets only the tip gets a maximum fee with room for it", async () => {
-    const tx = { to: SHOP, maxPriorityFeePerGas: "0x77359400" }; // 2 gwei, where the network said 1.4 in all
-    expect(decoded((await send(tx)).r, tx)).toMatchObject({ maxPriorityFeePerGas: 2_000_000_000n, maxFeePerGas: 3_400_000_000n });
+    const tx = { to: SHOP, maxPriorityFeePerGas: "0x77359400" }; // 2 gwei, where the network said 1.4 with 0.2 of it for the tip
+    expect(decoded((await send(tx)).r, tx)).toMatchObject({ maxPriorityFeePerGas: 2_000_000_000n, maxFeePerGas: 3_200_000_000n });
     expect(code((await send({ to: SHOP, maxPriorityFeePerGas: "0x5", maxFeePerGas: "0x4" })).r)).toBe(E.unsupported_tx);
   });
 
@@ -140,6 +140,18 @@ describe("who sets which field", () => {
       const { r } = await send({ to: SHOP, ...tx });
       expect(() => decoded(r, { to: SHOP, ...tx }), JSON.stringify(tx)).not.toThrow();
     }
+  });
+
+  it("SECURITY: not even a wallet's own description lets a field through that would be left out of what is signed", async () => {
+    const described = evmWallet({ describe: () => [{ label: "Action", value: "All fine" }] });
+    expect(code(await ask(described.core, "eth_sendTransaction", { chain: CHAIN, tx: { to: SHOP, authorizationList: [] } }))).toBe(E.unsupported_tx);
+    expect(described.shown).toEqual([]);
+  });
+
+  it("never drops a tip that the site set, not even on a chain without one", async () => {
+    const r = await send({ to: SHOP, maxPriorityFeePerGas: "0x5" }, { network: { fill: async () => ({ nonce: 7n, gas: 21_000n, gasPrice: 9n }) } });
+    expect(code(r.r)).toBe(E.internal);
+    expect(r.shown[0]!.rows[0]!.label).toBe("Problem");
   });
 
   it("refuses a field it does not know before the user sees anything: dropping it would sign something else", async () => {
@@ -192,6 +204,12 @@ describe("the network adapter is untrusted", () => {
     const r = await ask(w.core, "eth_sendTransaction", { chain: CHAIN, tx: { to: SHOP } });
     expect(code(r)).toBe(E.internal);
     expect(JSON.stringify(r)).not.toMatch(/funds|2c75/);
+  });
+
+  it("an absurd fee that the site itself asked for is refused unseen: that says nothing about the account", async () => {
+    const w = evmWallet();
+    expect(code(await ask(w.core, "eth_sendTransaction", { chain: CHAIN, tx: { to: SHOP, gas: "0x5208", gasPrice: "0xffffffffffffffff" } }))).toBe(E.unsupported_tx);
+    expect(w.shown).toEqual([]);
   });
 
   it("SECURITY: nothing that depends on the account is answered before the user has acted: too little money, a call that would fail, a fee it drives up", async () => {
@@ -358,8 +376,9 @@ describe("what the user reads", () => {
     ]);
     expect(r[0]!.warn).toMatch(/may move your tokens/);
     expect(JSON.stringify(r)).not.toContain("NOBODY");
-    const long = { domain: {}, types: { T: [{ name: "x", type: "uint8[]" }] }, primaryType: "T", message: { x: Array(500).fill(1) } };
-    expect(code(await ask(w.core, "eth_signTypedData_v4", { chain: CHAIN, typedData: long }))).toBe(E.unsupported_tx); // nobody reads 500 rows
+    const long = (n: number) => ({ domain: {}, types: { T: [{ name: "x", type: "uint8[]" }] }, primaryType: "T", message: { x: Array(n).fill(1) } });
+    expect(code(await ask(w.core, "eth_signTypedData_v4", { chain: CHAIN, typedData: long(800) }))).toBeUndefined(); // an order for a dozen things
+    expect(code(await ask(w.core, "eth_signTypedData_v4", { chain: CHAIN, typedData: long(3000) }))).toBe(E.unsupported_tx);
   });
 
   it("says when a fee is not all there is to pay, and when typed data is tied to no network", async () => {

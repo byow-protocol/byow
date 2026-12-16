@@ -10,7 +10,7 @@ import { signInText } from "../signin.js";
 import type { AnnouncedWallet } from "../site/page.js";
 import type { Carrier, RequestToSend } from "../site/wallet.js";
 import { checksumAddress, isAddress, isHex, looseInteger, sameAddress, toHex, toQuantity, utf8 } from "./encoding.js";
-import { EVM_ACCOUNT_NAME, EVM_CHAINS, EVM_CONNECT, EVM_FAMILY, EVM_SEND, EVM_SIGN_MESSAGE, EVM_SIGN_TYPED_DATA, evm, evmChainId, type EvmChain } from "./profile.js";
+import { EVM_ACCOUNT_NAME, EVM_CHAINS, EVM_CONNECT, EVM_FAMILY, EVM_SEND, EVM_SIGN_MESSAGE, EVM_SIGN_TYPED_DATA, evm, evmChainId, parseTypedData, type EvmChain } from "./profile.js";
 import type { Eip1193Provider } from "./provider.js";
 
 type Request = Pick<Eip1193Provider, "request">;
@@ -36,7 +36,12 @@ const MEANING: Record<number, [ErrorCode, string]> = {
   [-32601]: ["unsupported_method", "The wallet does not support that."],
   [-32602]: ["bad_params", "The wallet refused the request's parameters."],
 };
-const codeOf = (e: unknown): number | undefined => (isPlainObject(e) && typeof e.code === "number" ? e.code : undefined);
+/** Some wallets wrap the error that says what happened in a general one. */
+const codeOf = (e: unknown): number | undefined => {
+  const { code, data } = (typeof e === "object" && e !== null ? e : {}) as { code?: unknown; data?: { originalError?: { code?: unknown } } };
+  const inner = data?.originalError?.code;
+  return typeof inner === "number" ? inner : typeof code === "number" ? code : undefined;
+};
 
 function asByowError(e: unknown): ByowError {
   if (e instanceof ByowError) return e;
@@ -81,6 +86,14 @@ export function injectedCarrier(provider: Request, name = "Browser wallet", o: I
     const want = evmChainId(chain);
     const chainId = toQuantity(want);
     const there = async () => looseInteger(await ask("eth_chainId")) === want;
+    /** A wallet may say that it has switched a moment before it has. */
+    const soon = async () => {
+      for (let i = 0; i < 20; i++) {
+        if (await there()) return true;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return false;
+    };
     if (await there()) return;
     try {
       await ask("wallet_switchEthereumChain", [{ chainId }]);
@@ -91,7 +104,7 @@ export function injectedCarrier(provider: Request, name = "Browser wallet", o: I
       await ask("wallet_addEthereumChain", [{ chainId, chainName: c.name, nativeCurrency: { name: c.coin, symbol: c.coin, decimals: 18 }, rpcUrls: [c.rpc], ...(c.explorer ? { blockExplorerUrls: [c.explorer] } : {}) }]);
       if (!(await there())) await ask("wallet_switchEthereumChain", [{ chainId }]);
     }
-    if (!(await there())) throw new ByowError("unsupported_chain", "The wallet stayed on another chain.");
+    if (!(await soon())) throw new ByowError("unsupported_chain", "The wallet stayed on another chain.");
   };
 
   /** Ask for access, and use the account the site named when the wallet has it. */
@@ -119,7 +132,7 @@ export function injectedCarrier(provider: Request, name = "Browser wallet", o: I
     const address = await accountFor(p.account ?? (p.tx as { from?: unknown } | undefined)?.from);
     await onChain(chain);
     if (method === EVM_SIGN_MESSAGE) return { address, signature: signature(await ask("personal_sign", [p.data ?? toHex(utf8(String(p.message))), address])) };
-    if (method === EVM_SIGN_TYPED_DATA) return { address, signature: signature(await ask("eth_signTypedData_v4", [address, JSON.stringify(p.typedData)])) };
+    if (method === EVM_SIGN_TYPED_DATA) return { address, signature: signature(await ask("eth_signTypedData_v4", [address, JSON.stringify(parseTypedData(p.typedData))])) }; // with the domain's type spelled out: some wallets take a missing one for an empty one
     if (method === EVM_SEND) {
       const hash = await ask("eth_sendTransaction", [{ ...(p.tx as object), from: address }]);
       return isHex(hash) && hash.length === 66 ? { hash, submitted: true } : unusable("a transaction hash");

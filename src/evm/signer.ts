@@ -62,7 +62,8 @@ export function rpcNetwork(rpc: RpcSource = DEFAULT_RPC): EvmNetwork {
       const limit = num(gas);
       const fill = { nonce: num(nonce), gas: tx.gas === undefined && limit > 21_000n ? (limit * 6n) / 5n : limit }; // state can move between now and then
       const base = (block as { baseFeePerGas?: unknown } | null)?.baseFeePerGas;
-      if (base === undefined || base === null) return { ...fill, gasPrice: num(await ask("eth_gasPrice", [])) };
+      // A transaction of the older kinds pays all of its gas price, so it gets today's and not a maximum.
+      if (base === undefined || base === null || tx.type === "0x0" || tx.type === "0x1") return { ...fill, gasPrice: num(await ask("eth_gasPrice", [])) };
       const tip = await ask("eth_maxPriorityFeePerGas", []).then(num, () => 1_000_000_000n); // not every node has the method
       return { ...fill, maxFeePerGas: num(base) * 2n + tip, maxPriorityFeePerGas: tip };
     },

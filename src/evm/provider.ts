@@ -79,6 +79,17 @@ function messageParams(data: unknown): { message: string } | { data: string } {
   }
 }
 
+/** A transaction as other people's software writes it: `gasLimit` for `gas`, and numbers with zeros in front. */
+function ordinary(tx: Record<string, unknown>): Record<string, unknown> {
+  const { gasLimit, ...rest } = tx;
+  const out: Record<string, unknown> = gasLimit === undefined || rest.gas !== undefined ? rest : { ...rest, gas: gasLimit };
+  for (const k of ["value", "gas", "gasPrice", "maxFeePerGas", "maxPriorityFeePerGas", "nonce", "type", "chainId"]) {
+    const n = looseInteger(out[k]);
+    if (n !== null) out[k] = toQuantity(n);
+  }
+  return out;
+}
+
 /**
  * `wallet` must have an EVM profile registered (evmVerified is the one to use). Requests that need the user open the wallet, so
  * they need a click like any other BYOW request.
@@ -88,6 +99,8 @@ export function eip1193Provider(wallet: ByowWallet, o: Eip1193Options): Eip1193P
   if (chains.length === 0) throw new TypeError("eip1193Provider needs at least one chain");
   let chain = chains[0]!;
   let account: string | null = isAddress(o.account) ? checksumAddress(o.account) : null;
+  /** The chains the connected wallet said it has. null when it has not been asked. */
+  let walletChains: readonly string[] | null = null;
   const listeners = new Map<string, Set<Listener>>();
   const emit = (event: string, ...args: unknown[]) => listeners.get(event)?.forEach((l) => l(...args));
   const hexId = (c: string) => toQuantity(evmChainId(c));
@@ -98,6 +111,11 @@ export function eip1193Provider(wallet: ByowWallet, o: Eip1193Options): Eip1193P
     account = address;
     if (first && address) emit("connect", { chainId: hexId(chain) });
     emit("accountsChanged", address ? [address] : []);
+  };
+  const moveTo = (next: string) => {
+    if (next === chain) return;
+    chain = next;
+    emit("chainChanged", hexId(chain));
   };
   const connected = (asked: unknown): string => {
     if (!account) throw new ProviderRpcError(4100, "Not connected: ask for eth_requestAccounts first.");
@@ -124,16 +142,21 @@ export function eip1193Provider(wallet: ByowWallet, o: Eip1193Options): Eip1193P
         return account;
       case "eth_requestAccounts":
         if (account) return [account];
-        return wallet.request(EVM_CONNECT, { chain }).then((r) => (setAccount(r.address), [r.address]));
+        // The app's current chain first, and if the wallet does not have it, another of the app's.
+        return wallet.connect({ chains: [chain, ...chains.filter((c) => c !== chain)] }).then((r) => {
+          walletChains = wallet.lastInfo?.manifest?.chains ?? null;
+          moveTo(r.chain);
+          setAccount(r.address);
+          return [r.address];
+        });
       case "wallet_revokePermissions":
         setAccount(null);
+        walletChains = null;
         return null;
       case "wallet_switchEthereumChain": {
         const next = chainOf((params[0] as { chainId?: unknown } | undefined)?.chainId);
-        if (next !== chain) {
-          chain = next;
-          emit("chainChanged", hexId(chain));
-        }
+        if (walletChains && !walletChains.includes(next)) throw new ProviderRpcError(4901, "The connected wallet does not have that chain.");
+        moveTo(next);
         return null;
       }
       case "wallet_addEthereumChain":
@@ -148,7 +171,7 @@ export function eip1193Provider(wallet: ByowWallet, o: Eip1193Options): Eip1193P
       case "eth_signTypedData_v4":
         return wallet.request(EVM_SIGN_TYPED_DATA, { chain, account: connected(params[0]), typedData: params[1] as TypedDataInput }).then((r) => r.signature);
       case "eth_sendTransaction": {
-        const tx = (params[0] ?? {}) as Record<string, unknown>;
+        const tx = ordinary((params[0] ?? {}) as Record<string, unknown>);
         const from = connected(tx.from);
         const on = tx.chainId === undefined || tx.chainId === null ? chain : chainOf(tx.chainId);
         return wallet.request(EVM_SEND, { chain: on, account: from, tx: Object.fromEntries(Object.entries(tx).filter(([, v]) => v !== undefined && v !== null)) }).then(async (r) => {
@@ -159,7 +182,8 @@ export function eip1193Provider(wallet: ByowWallet, o: Eip1193Options): Eip1193P
       }
       default:
         // Anything else that signs, or manages a wallet, is not something to pass on to a node.
-        if (/^(wallet_|eth_sign|personal_)/.test(method)) throw new ProviderRpcError(4200, `${method} is not supported.`);
+        // -32601 and not 4200: on that answer a library goes back to what it was doing, with the error it had.
+        if (/^(wallet_|eth_sign|personal_)/.test(method)) throw new ProviderRpcError(-32601, `${method} is not supported.`);
         return rpcFor(o.chains, chain)!(method, params);
     }
   };
