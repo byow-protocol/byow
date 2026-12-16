@@ -170,6 +170,7 @@ export function describeTypedData(td: TypedData, chain: string): Row[] {
       rows.push({ label, value: r.value, ...("warn" in r && r.warn ? { warn: r.warn } : {}) });
     }
   }
+  if (td.domain.chainId === undefined) rows.push({ label: "Network", value: "Any: the message names none" });
   hashTypedData(td, (path, _type, value) => {
     if (rows.length >= 200) unsupported("This wallet cannot show a message this long.");
     const r = text(value);
@@ -283,11 +284,13 @@ export function evmHandlers(o: EvmWalletOptions): HandlerSet {
     // 1559 unless the site chose the older kind, or the network has no such fees.
     const old = set("gasPrice") !== undefined || type === 0n || type === 1n || (type === undefined && set("maxFeePerGas") === undefined && fill.maxFeePerGas === undefined);
     if (old) return { ...base, type: type === 1n || tx.accessList?.length ? 1 : 0, gasPrice: num(set("gasPrice") ?? fill.gasPrice ?? fill.maxFeePerGas, 1n << 128n) };
-    const maxFeePerGas = num(set("maxFeePerGas") ?? fill.maxFeePerGas, 1n << 128n);
+    let maxFeePerGas = num(set("maxFeePerGas") ?? fill.maxFeePerGas, 1n << 128n);
     let tip = num(set("maxPriorityFeePerGas") ?? fill.maxPriorityFeePerGas, 1n << 128n);
     if (tip > maxFeePerGas) {
-      if (set("maxPriorityFeePerGas") !== undefined) unsupported("The priority fee is above the maximum fee.");
-      tip = maxFeePerGas; // the site set a low maximum and left the tip to us
+      // Whichever of the two the site left to us gives way. The ceiling still holds.
+      if (set("maxPriorityFeePerGas") === undefined) tip = maxFeePerGas;
+      else if (set("maxFeePerGas") === undefined) maxFeePerGas += tip;
+      else unsupported("The priority fee is above the maximum fee.");
     }
     return { ...base, type: 2, maxFeePerGas, maxPriorityFeePerGas: tip };
   };
@@ -309,7 +312,7 @@ export function evmHandlers(o: EvmWalletOptions): HandlerSet {
       address: acct.address,
       ...(p.account ? { askedAccount: p.account } : {}),
       rows,
-      ...(full ? { fee: `up to ${formatCoin(maxCost, p.chain)}` } : {}),
+      ...(full ? { fee: `up to ${formatCoin(maxCost, p.chain)}${EVM_CHAINS[p.chain]?.dataFee ? ", and this network's data fee on top" : ""}` } : {}),
       submit: acct.contract || !!o.network.submit,
     });
     if (!approved) throw declined();

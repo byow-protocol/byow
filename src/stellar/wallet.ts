@@ -199,10 +199,13 @@ export function stellarHandlers(o: StellarWalletOptions): HandlerSet {
   };
   const account = async () => {
     const a = await o.signer.getAccount();
-    return { address: a.address, key: a.signer ?? a.address, other: a.signer === undefined || a.signer === a.address ? {} : { signer: a.signer } };
+    return { address: a.address, key: a.signer ?? a.address };
   };
+  type Held = Awaited<ReturnType<typeof account>>;
+  /** Who signed, as the site will read it. A site that asked for the key itself, as one signer among several, gets that. */
+  const signedAs = (a: Held, asked?: string): { address: string; signer?: string } => (a.key === a.address || asked === a.key ? { address: a.key } : { address: a.address, signer: a.key });
   /** The account check comes after approval: before it, a refusal would tell the site which account this wallet does not hold. */
-  const assertAccount = (asked: string | undefined, a: { address: string; key: string }) => {
+  const assertAccount = (asked: string | undefined, a: Held) => {
     if (asked && asked !== a.address && asked !== a.key) throw new ByowError("wrong_account", "The wallet's account is not the one the site asked for.");
   };
   /** Sign, and check the answer before it leaves. */
@@ -223,7 +226,8 @@ export function stellarHandlers(o: StellarWalletOptions): HandlerSet {
     // The wallet writes the origin it saw. The site never supplies it, so a proof cannot be collected for use elsewhere.
     const message = signInText({ origin: ctx.origin!, blockchain: STELLAR_ACCOUNT_NAME, address: a.address, reference: p.chain.slice(STELLAR_FAMILY.length + 1), challenge: p.challenge, issuedAt: new Date(now()).toISOString() });
     const signature = await sign(a.key, hashMessage(message), { kind: "message", chain: p.chain, message: new TextEncoder().encode(message) });
-    return { address: a.address, proof: { message, signature: toBase64(signature), ...a.other } };
+    const { address, ...other } = signedAs(a);
+    return { address, proof: { message, signature: toBase64(signature), ...other } };
   };
 
   const signMessage: Handler = async (params, ctx): Promise<StellarSignatureResult> => {
@@ -235,7 +239,7 @@ export function stellarHandlers(o: StellarWalletOptions): HandlerSet {
     if (!(await o.review.sign({ what: "message", ...who(ctx), chain: p.chain, address: a.address, ...(p.account ? { askedAccount: p.account } : {}), rows: messageRows(message) }))) throw declined();
     assertWanted(ctx, now);
     assertAccount(p.account, a);
-    return { address: a.address, signature: toBase64(await sign(a.key, hashMessage(message), { kind: "message", chain: p.chain, message })), ...a.other };
+    return { signature: toBase64(await sign(a.key, hashMessage(message), { kind: "message", chain: p.chain, message })), ...signedAs(a, p.account) };
   };
 
   const signTransaction: Handler = async (params, ctx): Promise<StellarSignResult> => {
@@ -278,7 +282,7 @@ export function stellarHandlers(o: StellarWalletOptions): HandlerSet {
     const hash = transactionHash(envelope.signed, STELLAR_CHAINS[p.chain]!.passphrase);
     const signature = await sign(a.key, hash, { kind: "transaction", chain: p.chain, xdr: p.xdr });
     const xdr = toBase64(withSignatures(envelope, [{ hint: accountKey(a.key)!.slice(28), signature }]));
-    const result: StellarSignResult = { xdr, hash: Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join(""), address: a.address, ...a.other, submitted: false };
+    const result: StellarSignResult = { xdr, hash: Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join(""), ...signedAs(a, p.account), submitted: false };
     if (!submit) return result;
     // The signed transaction goes back to the site whatever happens next: the network takes the same one only once, so the site
     // can submit it again, and only the ledger says whether it landed.

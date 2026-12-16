@@ -1,6 +1,8 @@
-// "Existing EVM libraries just work" is a claim about other people's code, so it is tested with other people's code: viem and
-// ethers drive a BYOW wallet through the EIP-1193 provider. Then the other way round: wallets that announce themselves the
+// "Existing EVM libraries just work" is a claim about other people's code, so it is tested with other people's code: viem, ethers
+// and wagmi drive a BYOW wallet through the EIP-1193 provider. Then the other way round: wallets that announce themselves the
 // EIP-6963 way, used through BYOW.
+import * as wagmi from "@wagmi/core";
+import { createConfig, injected } from "@wagmi/core";
 import { BrowserProvider, TypedDataEncoder, verifyMessage as ethersVerify } from "ethers";
 import { UserRejectedRequestError, createPublicClient, createWalletClient, custom, defineChain, parseEther, recoverTypedDataAddress, verifyMessage } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -103,6 +105,32 @@ describe("viem", () => {
   });
 });
 
+describe("wagmi", () => {
+  it("takes the provider as a connector: connects, signs, sends, switches chain and disconnects", async () => {
+    vi.stubGlobal("window", new EventTarget()); // it looks for a provider only where there is one
+    const { provider, mined, sent } = setup();
+    const flare = defineChain({ id: 14, name: "Flare", nativeCurrency: { name: "FLR", symbol: "FLR", decimals: 18 }, rpcUrls: { default: { http: ["http://unused.invalid"] } } });
+    const config = createConfig({
+      chains: [testnet, flare],
+      multiInjectedProviderDiscovery: false,
+      storage: null,
+      transports: { [testnet.id]: custom(provider), [flare.id]: custom(provider) },
+      connectors: [injected({ target: { id: "byow", name: "Any wallet", provider: () => provider as never } })],
+    });
+    const { accounts, chainId } = await wagmi.connect(config, { connector: config.connectors[0]! });
+    expect([accounts, chainId]).toEqual([[ME], 1449000]);
+    expect(await verifyMessage({ address: ME as never, message: "gm", signature: await wagmi.signMessage(config, { message: "gm" }) })).toBe(true);
+    const hash = await wagmi.sendTransaction(config, { to: SHOP as never, value: 7n });
+    expect(mined.get(hash)).toMatchObject({ from: ME, to: SHOP, value: "0x7" });
+    await wagmi.switchChain(config, { chainId: 14 });
+    await wagmi.signMessage(config, { message: "on Flare" });
+    expect(sent.at(-1)).toMatchObject({ params: { chain: "eip155:14" } });
+    await wagmi.disconnect(config);
+    expect(config.state.status).toBe("disconnected");
+    vi.unstubAllGlobals();
+  });
+});
+
 describe("ethers", () => {
   it("connects, signs, signs typed data, sends and waits, through a wallet it has never heard of", async () => {
     const { provider, mined } = setup();
@@ -171,9 +199,13 @@ describe("eip1193Provider", () => {
     await done.provider.request({ method: "eth_requestAccounts" });
     await done.provider.request({ method: "eth_sendTransaction", params: [{ from: ME, to: SHOP }] });
     expect(done.rpc.calls.map((c) => c.method)).not.toContain("eth_sendRawTransaction");
-    const rpc = chainOf(CHAIN, { eth_sendRawTransaction: () => Promise.reject(Object.assign(new Error("insufficient funds"), { code: -32000 })) });
-    const p = eip1193Provider(new ByowWallet(direct(evmWallet().core), { profiles: [evmVerified({ origin: SITE })] }), { chains: { [CHAIN]: rpc }, account: ME });
-    await expect(p.request({ method: "eth_sendTransaction", params: [{ from: ME, to: SHOP }] })).rejects.toMatchObject({ code: -32000, message: "insufficient funds" });
+    const refusing = (message: string, has: object | null) => {
+      const rpc = chainOf(CHAIN, { eth_sendRawTransaction: () => Promise.reject(Object.assign(new Error(message), { code: -32000 })), eth_getTransactionByHash: has });
+      return eip1193Provider(new ByowWallet(direct(evmWallet().core), { profiles: [evmVerified({ origin: SITE })] }), { chains: { [CHAIN]: rpc }, account: ME }).request({ method: "eth_sendTransaction", params: [{ from: ME, to: SHOP }] });
+    };
+    await expect(refusing("insufficient funds", null)).rejects.toMatchObject({ code: -32000, message: "insufficient funds" });
+    // "I have that one already" is an error in every node's own words, and not a failure.
+    for (const words of ["already known", "failed to broadcast transaction: : tx already in mempool"]) await expect(refusing(words, { hash: "0x" })).resolves.toMatch(/^0x[0-9a-f]{64}$/);
   });
 });
 

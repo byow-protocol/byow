@@ -1,7 +1,7 @@
 {
   "name": "byow-protocol",
   "version": "0.2.0-draft.1",
-  "description": "Bring Your Own Wallet: a wallet-agnostic connect protocol. One request format over three carriers (window, page, link), a site SDK, a wallet kit, a verifier and a reference mailbox. The conformance checker is the separate package byow-check.",
+  "description": "Bring Your Own Wallet: a wallet-agnostic connect protocol for the XRP Ledger, EVM chains (XRPL EVM, Flare), Stellar and Bitcoin. A site integrates once and any wallet works. A site SDK, a wallet kit, verifiers and a reference mailbox. The conformance checker is the separate package byow-check.",
   "keywords": [
     "byow",
     "wallet",
@@ -9,7 +9,17 @@
     "protocol",
     "xrpl",
     "xahau",
-    "sign-in"
+    "evm",
+    "ethereum",
+    "xrpl-evm",
+    "flare",
+    "stellar",
+    "bitcoin",
+    "sign-in",
+    "siwe",
+    "eip-1193",
+    "eip-6963",
+    "caip-122"
   ],
   "type": "module",
   "license": "MIT",
@@ -151,6 +161,7 @@
   "devDependencies": {
     "@scure/btc-signer": "2.5.0",
     "@types/node": "^22.0.0",
+    "@wagmi/core": "2.22.1",
     "esbuild": "0.28.1",
     "ethers": "6.17.0",
     "playwright": "1.62.0",

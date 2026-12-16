@@ -208,6 +208,15 @@ export function parsePsbtResult(result: unknown): BitcoinPsbtResult {
   return { psbt: result.psbt as string, submitted: result.submitted, ...(result.tx === undefined ? {} : { tx: rawOf(result.tx), txid: txidOf(result.txid) }) };
 }
 
+declare module "../protocol.js" {
+  interface Methods {
+    bip122_connect: { params: BitcoinConnectParams; result: BitcoinConnectResult };
+    bip122_signMessage: { params: BitcoinMessageParams; result: BitcoinSignatureResult };
+    bip122_sendTransfer: { params: { chain: string; recipients: readonly { address: string; amount: string | bigint | number }[]; account?: string }; result: BitcoinSendResult };
+    bip122_signPsbt: { params: { chain: string; psbt: string; account?: string; submit?: boolean }; result: BitcoinPsbtResult };
+  }
+}
+
 export const bitcoin: Profile = {
   family: BITCOIN_FAMILY,
   methods: [BITCOIN_CONNECT, BITCOIN_SIGN_MESSAGE, BITCOIN_SEND, BITCOIN_SIGN_PSBT],

@@ -400,6 +400,13 @@ export function parseSignResult(result: unknown): SignResult {
   };
 }
 
+declare module "../protocol.js" {
+  interface Methods {
+    xrpl_connect: { params: ConnectParams; result: ConnectResult };
+    xrpl_signTransaction: { params: { chain: string; tx_json: object; account?: string; submit?: boolean }; result: SignResult };
+  }
+}
+
 export const xrpl: Profile = {
   family: XRPL_FAMILY,
   methods: [XRPL_CONNECT, XRPL_SIGN],

@@ -332,6 +332,14 @@ describe("another key that may sign for an account", () => {
     expect(r).toMatchObject({ address: me.address, signer: other.address });
   });
 
+  it("answers as itself when the site asked for that key, as it does when several people sign one transaction", async () => {
+    const r = await site(wallet({ signer: multisig }).core).request("stellar_signTransaction", { chain: CHAIN, xdr: xdrOf("payment").xdr, account: other.address });
+    expect(r.address).toBe(other.address);
+    expect(r.signer).toBeUndefined();
+    // A message too: it is that key's own, so there is no ledger to ask.
+    await expect(site(wallet({ signer: multisig }).core).request("stellar_signMessage", { chain: CHAIN, message: "gm", account: other.address })).resolves.toMatchObject({ address: other.address });
+  });
+
   it("keyMayActForAccount: enough weight by itself, for the right account", () => {
     const two = (weight: number, med: number) => ledger({ signers: [{ key: me.address, weight: 1 }, { key: other.address, weight }], thresholds: { med_threshold: med } });
     expect(keyMayActForAccount(me.address, other.address, two(2, 2))).toBe(true);

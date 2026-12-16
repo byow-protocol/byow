@@ -3,9 +3,9 @@
 
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { ByowError } from "../protocol.js";
-import { checksumAddress, concat, fromHex, isHex, keccak, parseQuantity, toHex, toQuantity } from "./encoding.js";
+import { checksumAddress, concat, fromHex, isHex, keccak, parseQuantity, toHex } from "./encoding.js";
 import { EVM_CHAINS } from "./profile.js";
-import { rpcFor, type RpcSource } from "./rpc.js";
+import { rpcFor, sendRaw, type RpcSource } from "./rpc.js";
 import type { EvmFill, EvmNetwork, EvmSigner } from "./wallet.js";
 
 /** The address of a 32-byte private key (0x-prefixed hex). */
@@ -67,7 +67,8 @@ export function rpcNetwork(rpc: RpcSource = DEFAULT_RPC): EvmNetwork {
       return { ...fill, maxFeePerGas: num(base) * 2n + tip, maxPriorityFeePerGas: tip };
     },
     async submit(chain, raw) {
-      return { accepted: isHex(await askFor(chain)("eth_sendRawTransaction", [raw])) };
+      await sendRaw(askFor(chain), raw);
+      return { accepted: true };
     },
     async token(chain, address) {
       const ask = askFor(chain);
@@ -78,5 +79,3 @@ export function rpcNetwork(rpc: RpcSource = DEFAULT_RPC): EvmNetwork {
     },
   };
 }
-
-export { toQuantity };

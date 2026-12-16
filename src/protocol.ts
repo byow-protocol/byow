@@ -364,6 +364,12 @@ export interface Profile {
   parseResult(method: string, result: unknown, params: Record<string, unknown>): unknown;
 }
 
+/**
+ * What each method takes and what it gives, so that `wallet.request("...")` is typed. Types only. A profile adds its methods with
+ * `declare module "../protocol.js" { interface Methods { ... } }`, and importing the profile is what brings them in.
+ */
+export interface Methods {}
+
 /** Highest "major.minor" present in both lists, compared numerically ("0.10" > "0.9"). */
 export function highestCommonVersion(a: readonly string[], b: readonly string[]): string | undefined {
   const num = (v: string) => v.split(".").map(Number) as [number, number];

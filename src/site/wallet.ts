@@ -4,7 +4,7 @@
 // Everything a wallet says is untrusted input. This file's job is to make sure that is true in code: nothing
 // goes out that a registered profile has not validated, and nothing comes back without being parsed by one.
 
-import { ByowError, MAX_MESSAGE_CHARS, chainFamily, isChainId, isJsonValue, isPlainObject, type Manifest, type Profile } from "../protocol.js";
+import { ByowError, MAX_MESSAGE_CHARS, chainFamily, isChainId, isJsonValue, isPlainObject, type Manifest, type Methods, type Profile } from "../protocol.js";
 import { windowCarrier, type Isolation, type WindowOptions } from "./window.js";
 
 export type CarrierKind = "window" | "page" | "link";
@@ -67,6 +67,12 @@ export interface Account {
 }
 
 const isCarrier = (x: unknown): x is Carrier => isPlainObject(x) && typeof x.call === "function" && typeof x.kind === "string";
+
+/** A method a profile has declared takes and gives what it says. Any other takes an object and gives `unknown`. */
+type ParamsOf<M> = M extends keyof Methods ? (Methods[M] extends { params: infer P } ? P : never) : Record<string, unknown>;
+type ResultOf<M> = M extends keyof Methods ? (Methods[M] extends { result: infer R } ? R : never) : unknown;
+/** Any name at all, written so that an editor still offers the declared ones. */
+type MethodName = keyof Methods | (string & {});
 
 interface Prepared extends RequestToSend {
   profile: Profile;
@@ -138,21 +144,22 @@ export class ByowWallet {
     } catch (e) {
       return Promise.reject(e);
     }
-    return this.send(candidates).then(({ result, sent }) => ({ chain: sent.params.chain, ...(result as object) }) as T);
+    return this.send(candidates).then(({ result, sent }) => ({ ...(result as object), chain: sent.params.chain }) as T); // last: the chain is ours to say
   }
 
   /**
    * Send a method defined by a registered profile (e.g. xrpl_signTransaction, eth_sendTransaction).
    * Needs a user gesture on the window carrier, and does no awaiting before the window opens.
+   * The result is typed by the method. For one of your own, say what it gives: `request<MyResult>("x_mine", { ... })`.
    */
-  request<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  request<T = never, M extends MethodName = MethodName>(method: M, params?: ParamsOf<M>): Promise<[T] extends [never] ? ResultOf<M> : T> {
     let request: Prepared;
     try {
-      request = this.prepare(method, params);
+      request = this.prepare(method, (params ?? {}) as Record<string, unknown>);
     } catch (e) {
       return Promise.reject(e);
     }
-    return this.send([request]).then(({ result }) => result as T);
+    return this.send([request]).then(({ result }) => result as never);
   }
 
   /** Validate a request before a wallet ever hears about it. */

@@ -183,8 +183,10 @@ export function checkSignedPayment(signedXdr: string, want: PaymentExpectation):
   const asset = want.asset ?? "native";
   if (asset === "native" ? op.asset !== "native" : op.asset === "native" || op.asset.code !== asset.code || op.asset.issuer !== asset.issuer) return no("wrong asset");
   if (op.amount !== toStroops(want.amount)) return no("wrong amount");
-  const memo = tx.memo.type === "text" ? new TextDecoder().decode(tx.memo.value) : tx.memo.type === "id" ? tx.memo.value : tx.memo.type === "none" ? undefined : null;
-  if (memo !== want.memo) return no("wrong memo");
+  const { memo } = tx;
+  // Bytes against bytes: decoding first would let two different memos look alike.
+  const same = want.memo === undefined ? memo.type === "none" : typeof want.memo === "bigint" ? memo.type === "id" && memo.value === want.memo : memo.type === "text" && toHex(memo.value) === toHex(utf8(want.memo));
+  if (!same) return no("wrong memo");
   const now = BigInt(Math.floor((want.now ?? Date.now()) / 1000));
   if (!tx.maxTime) return no("no time limit");
   if (tx.maxTime <= now) return no("its time limit has passed");

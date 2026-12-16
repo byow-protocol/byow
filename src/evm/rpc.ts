@@ -1,7 +1,7 @@
-// How a verifier or a wallet asks an EVM chain something: a URL, or whatever client you already have. Zero dependencies.
+// How a verifier or a wallet asks an EVM chain something: a URL, or whatever client you already have.
 
+import { fromHex, keccak, parseQuantity, toHex } from "./encoding.js";
 import { evmChainId } from "./profile.js";
-import { parseQuantity } from "./encoding.js";
 
 /**
  * An endpoint URL, or any object with an EIP-1193 `request`: a viem client as it is, or for ethers
@@ -51,6 +51,21 @@ export function rpcFor(source: RpcSource | undefined, chain: string): Ask | unde
 export async function assertChain(ask: Ask, chain: string): Promise<void> {
   const id = parseQuantity(await ask("eth_chainId", []));
   if (id !== evmChainId(chain)) throw new Error(`the rpc given for ${chain} answers for chain ${id === null ? "unknown" : id}`);
+}
+
+/**
+ * Hand a signed transaction to the network, once or again: the same bytes are the same transaction. A node that already has it
+ * says so with an error, each in its own words, so after an error the question is asked plainly: do you have it?
+ */
+export async function sendRaw(ask: Ask, raw: string): Promise<string> {
+  const hash = toHex(keccak(fromHex(raw)));
+  try {
+    await ask("eth_sendRawTransaction", [raw]);
+  } catch (e) {
+    const known = await ask("eth_getTransactionByHash", [hash]).catch(() => null);
+    if (!known) throw e;
+  }
+  return hash;
 }
 
 /**

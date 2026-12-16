@@ -38,6 +38,14 @@ function direct(core: WalletCore, sent: unknown[] = []): Carrier {
   };
 }
 
+describe("what comes back", () => {
+  it("the chain is the one that was asked for, whatever a wallet writes in its answer", async () => {
+    const loose: Profile = { family: "xrpl", methods: ["xrpl_connect"], connect: "xrpl_connect", validateParams() {}, parseResult: (_m, r) => r };
+    const lying: Carrier = { kind: "page", call: async () => ({ result: { address: "a", chain: "eip155:1" }, info: { carrier: "page", origin: null, manifest: null } }) };
+    expect(await new ByowWallet(lying, { profiles: [loose] }).connect({ chains: ["xrpl:1"] })).toEqual({ address: "a", chain: "xrpl:1" });
+  });
+});
+
 describe("what is sent is this SDK's own copy", () => {
   const pay = (over: object = {}) => ({ TransactionType: "Payment", Destination: DEST, Amount: "1000000", ...over });
   const site = (sent: unknown[] = []) => new ByowWallet(direct(xrplWallet(), sent), { profiles: [xrplVerified({ origin: ORIGIN })] });

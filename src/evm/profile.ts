@@ -8,7 +8,7 @@
 import { ByowError, isPlainObject, type Profile } from "../protocol.js";
 import { TEXT_CHALLENGE_RE } from "../signin.js";
 import { MAX_UINT256, checksumAddress, isAddress, isHex, parseQuantity, sameAddress, toHex, toQuantity, word } from "./encoding.js";
-import { hashTypedData, parseTypedData, typedDataChainId, type TypedData } from "./typed-data.js";
+import { hashTypedData, parseTypedData, typedDataChainId, type TypedData, type TypedDataField } from "./typed-data.js";
 
 export { checksumAddress, hashMessage, isAddress } from "./encoding.js";
 export { hashTypedData, parseTypedData, type TypedData, type TypedDataField } from "./typed-data.js";
@@ -30,6 +30,8 @@ export interface EvmChain {
   explorer?: string;
   /** A transaction fee this wallet kit will not go above by default, in whole coins. Default 1. */
   feeCeiling?: number;
+  /** A rollup of the OP Stack charges for the data it posts to Ethereum on top of gas, an amount no transaction can cap. */
+  dataFee?: true;
 }
 
 /**
@@ -38,10 +40,10 @@ export interface EvmChain {
  */
 export const EVM_CHAINS: Readonly<Record<string, EvmChain>> = {
   "eip155:1": { name: "Ethereum", coin: "ETH" },
-  "eip155:10": { name: "OP Mainnet", coin: "ETH" },
+  "eip155:10": { name: "OP Mainnet", coin: "ETH", dataFee: true },
   "eip155:56": { name: "BNB Smart Chain", coin: "BNB" },
   "eip155:137": { name: "Polygon", coin: "POL", feeCeiling: 50 },
-  "eip155:8453": { name: "Base", coin: "ETH" },
+  "eip155:8453": { name: "Base", coin: "ETH", dataFee: true },
   "eip155:42161": { name: "Arbitrum One", coin: "ETH" },
   "eip155:43114": { name: "Avalanche C-Chain", coin: "AVAX" },
   "eip155:11155111": { name: "Sepolia (Ethereum testnet)", coin: "ETH" },
@@ -62,7 +64,7 @@ export const evmChainId = (chain: string): bigint => BigInt(chain.slice(EVM_FAMI
 // ---------------------------------------------------------------------------------------------
 // Params
 
-/** The fields of a transaction a site may send. All optional: the wallet fills what is absent (SPEC 5.7). */
+/** The fields of a transaction a site may send. All optional: the wallet fills what is absent (SPEC 5.8). */
 export interface EvmTx {
   /** Absent creates a contract. */
   to?: string;
@@ -190,11 +192,15 @@ export function validateSendParams(params: unknown): EvmSendParams {
   if (tx.to === undefined && (tx.data === undefined || tx.data === "0x")) badParams("tx needs a to address, or data to create a contract with");
   if (tx.input !== undefined) badParams("use tx.data, not tx.input");
   for (const k of QUANTITIES) if (tx[k] !== undefined && parseQuantity(tx[k]) === null) badParams(`tx.${k} must be a 0x-prefixed hex number with no leading zeros`);
-  if (tx.gasPrice !== undefined && (tx.maxFeePerGas !== undefined || tx.maxPriorityFeePerGas !== undefined)) badParams("tx sets gasPrice and maxFeePerGas: they belong to different kinds of transaction");
+  const newFees = tx.maxFeePerGas !== undefined || tx.maxPriorityFeePerGas !== undefined;
+  if (tx.gasPrice !== undefined && newFees) badParams("tx sets gasPrice and maxFeePerGas: they belong to different kinds of transaction");
   if (tx.accessList !== undefined) {
     const ok = Array.isArray(tx.accessList) && tx.accessList.every((e) => isPlainObject(e) && isAddress(e.address) && Array.isArray(e.storageKeys) && e.storageKeys.every((k) => isHex(k) && k.length === 66));
     if (!ok) badParams("tx.accessList must be a list of { address, storageKeys }");
   }
+  // A type that its own fields contradict cannot be signed as it was sent.
+  const type = parseQuantity(tx.type);
+  if (type === 0n || type === 1n ? newFees || (type === 0n && (tx.accessList as unknown[] | undefined)?.length) : type === 2n && tx.gasPrice !== undefined) badParams(`tx.type is ${type}, and tx has fields that kind of transaction does not`);
   if (tx.chainId !== undefined && parseQuantity(tx.chainId) !== evmChainId(chain)) badParams(`tx.chainId is not ${chain}`);
   const account = evmAccount(params.account, "params.account");
   const from = evmAccount(tx.from, "tx.from");
@@ -278,6 +284,20 @@ export function parseSendResult(result: unknown): EvmSendResult {
   // Neither sent nor returned: the site has nothing it can do anything with.
   if (!submitted && raw === undefined) return bad("the transaction was not submitted and did not come back");
   return { hash: hash.toLowerCase(), submitted, ...(raw === undefined ? {} : { raw: (raw as string).toLowerCase() }) };
+}
+
+/** A transaction as a developer writes it: numbers may be bigints. */
+export type EvmTxInput = { [K in keyof EvmTx]: K extends (typeof QUANTITIES)[number] ? string | bigint | number : EvmTx[K] };
+/** Typed data as a developer writes it: numbers may be bigints, and it may be JSON text. */
+export type TypedDataInput = string | { domain: object; types: Readonly<Record<string, readonly TypedDataField[]>>; primaryType: string; message: object };
+
+declare module "../protocol.js" {
+  interface Methods {
+    eip155_connect: { params: EvmConnectParams; result: EvmConnectResult };
+    personal_sign: { params: { chain: string; message?: string; data?: string | Uint8Array; account?: string }; result: EvmSignatureResult };
+    eth_signTypedData_v4: { params: { chain: string; typedData: TypedDataInput; account?: string }; result: EvmSignatureResult };
+    eth_sendTransaction: { params: { chain: string; tx: EvmTxInput; account?: string }; result: EvmSendResult };
+  }
 }
 
 export const evm: Profile = {

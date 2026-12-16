@@ -175,6 +175,14 @@ export function parseSignResult(result: unknown): StellarSignResult {
   return { xdr: xdr as string, hash: hash.toLowerCase(), address: resultAccount(result.address), ...resultSigner(result), submitted };
 }
 
+declare module "../protocol.js" {
+  interface Methods {
+    stellar_connect: { params: StellarConnectParams; result: StellarConnectResult };
+    stellar_signMessage: { params: { chain: string; message?: string; data?: string | Uint8Array; account?: string }; result: StellarSignatureResult };
+    stellar_signTransaction: { params: { chain: string; xdr: string; account?: string; submit?: boolean }; result: StellarSignResult };
+  }
+}
+
 export const stellar: Profile = {
   family: STELLAR_FAMILY,
   methods: [STELLAR_CONNECT, STELLAR_SIGN_MESSAGE, STELLAR_SIGN],

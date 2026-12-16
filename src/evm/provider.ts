@@ -8,8 +8,8 @@
 import { ByowError, type ErrorCode } from "../protocol.js";
 import type { ByowWallet } from "../site/wallet.js";
 import { checksumAddress, fromHex, isAddress, isHex, looseInteger, sameAddress, toQuantity } from "./encoding.js";
-import { EVM_CONNECT, EVM_SEND, EVM_SIGN_MESSAGE, EVM_SIGN_TYPED_DATA, evmChainId, type EvmConnectResult, type EvmSendResult, type EvmSignatureResult } from "./profile.js";
-import { RpcError, rpcFor, type Rpc } from "./rpc.js";
+import { EVM_CONNECT, EVM_SEND, EVM_SIGN_MESSAGE, EVM_SIGN_TYPED_DATA, evmChainId, type TypedDataInput } from "./profile.js";
+import { RpcError, rpcFor, sendRaw, type Rpc } from "./rpc.js";
 
 export interface Eip1193Request {
   readonly method: string;
@@ -124,7 +124,7 @@ export function eip1193Provider(wallet: ByowWallet, o: Eip1193Options): Eip1193P
         return account;
       case "eth_requestAccounts":
         if (account) return [account];
-        return wallet.request<EvmConnectResult>(EVM_CONNECT, { chain }).then((r) => (setAccount(r.address), [r.address]));
+        return wallet.request(EVM_CONNECT, { chain }).then((r) => (setAccount(r.address), [r.address]));
       case "wallet_revokePermissions":
         setAccount(null);
         return null;
@@ -143,17 +143,17 @@ export function eip1193Provider(wallet: ByowWallet, o: Eip1193Options): Eip1193P
         // The order is (message, account). Some apps send (account, message), and wallets have always put up with it.
         const swapped = isAddress(params[0]) && !isAddress(params[1]);
         const [data, from] = swapped ? [params[1], params[0]] : params;
-        return wallet.request<EvmSignatureResult>(EVM_SIGN_MESSAGE, { chain, account: connected(from), ...messageParams(data) }).then((r) => r.signature);
+        return wallet.request(EVM_SIGN_MESSAGE, { chain, account: connected(from), ...messageParams(data) }).then((r) => r.signature);
       }
       case "eth_signTypedData_v4":
-        return wallet.request<EvmSignatureResult>(EVM_SIGN_TYPED_DATA, { chain, account: connected(params[0]), typedData: params[1] }).then((r) => r.signature);
+        return wallet.request(EVM_SIGN_TYPED_DATA, { chain, account: connected(params[0]), typedData: params[1] as TypedDataInput }).then((r) => r.signature);
       case "eth_sendTransaction": {
         const tx = (params[0] ?? {}) as Record<string, unknown>;
         const from = connected(tx.from);
         const on = tx.chainId === undefined || tx.chainId === null ? chain : chainOf(tx.chainId);
-        return wallet.request<EvmSendResult>(EVM_SEND, { chain: on, account: from, tx: Object.fromEntries(Object.entries(tx).filter(([, v]) => v !== undefined && v !== null)) }).then(async (r) => {
-          // A wallet that could not submit hands the signed transaction back for the site to submit. Sending it twice is harmless.
-          if (!r.submitted) await rpcFor(o.chains, on)!("eth_sendRawTransaction", [r.raw]);
+        return wallet.request(EVM_SEND, { chain: on, account: from, tx: Object.fromEntries(Object.entries(tx).filter(([, v]) => v !== undefined && v !== null)) }).then(async (r) => {
+          // A wallet that could not submit hands the signed transaction back for the site to submit.
+          if (!r.submitted) await sendRaw(rpcFor(o.chains, on)!, r.raw!);
           return r.hash;
         });
       }

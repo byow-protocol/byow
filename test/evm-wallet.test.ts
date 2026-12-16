@@ -4,10 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 import { ByowWallet, newChallenge, verifyAccount } from "../src/index.js";
 import { createWalletCore } from "../src/wallet/index.js";
 import { fromHex, hashMessage, recoverAddress } from "../src/evm/encoding.js";
-import { EVM_CHAINS, evm, evmChainName, prepareParams, tokenTransfer, validateSendParams, type EvmSendResult } from "../src/evm/profile.js";
+import { EVM_CHAINS, evm, evmChainName, parseTypedData, prepareParams, tokenTransfer, validateSendParams, type EvmSendResult } from "../src/evm/profile.js";
 import { keySigner } from "../src/evm/signer.js";
 import { checkSignedTx, evmVerified } from "../src/evm/verify.js";
-import { describeTx, evmHandlers, formatUnits, type EvmNetwork } from "../src/evm/wallet.js";
+import { describeTx, describeTypedData, evmHandlers, formatUnits, type EvmNetwork } from "../src/evm/wallet.js";
 import { signInText } from "../src/signin.js";
 import { CHAIN, KEY, ME, NONCE, OTHER, OTHER_KEY, SHOP, SITE, TOKEN, ask, direct, evmWallet, network, signerWith } from "./support/evm.js";
 
@@ -120,6 +120,25 @@ describe("who sets which field", () => {
     const tx = { to: SHOP, maxFeePerGas: "0x64" };
     expect(decoded((await send(tx)).r, tx)).toMatchObject({ maxFeePerGas: 100n, maxPriorityFeePerGas: 100n });
     expect(code((await send({ to: SHOP, maxFeePerGas: "0x64", maxPriorityFeePerGas: "0x65" })).r)).toBe(E.unsupported_tx);
+  });
+
+  it("a site that sets only the tip gets a maximum fee with room for it", async () => {
+    const tx = { to: SHOP, maxPriorityFeePerGas: "0x77359400" }; // 2 gwei, where the network said 1.4 in all
+    expect(decoded((await send(tx)).r, tx)).toMatchObject({ maxPriorityFeePerGas: 2_000_000_000n, maxFeePerGas: 3_400_000_000n });
+    expect(code((await send({ to: SHOP, maxPriorityFeePerGas: "0x5", maxFeePerGas: "0x4" })).r)).toBe(E.unsupported_tx);
+  });
+
+  it("refuses a type that its own fields contradict: no transaction could be what was sent", async () => {
+    const list = [{ address: TOKEN, storageKeys: [] }];
+    for (const tx of [{ type: "0x0", accessList: list }, { type: "0x0", maxFeePerGas: "0x5" }, { type: "0x1", maxPriorityFeePerGas: "0x5" }, { type: "0x2", gasPrice: "0x5" }]) {
+      const { r, shown } = await send({ to: SHOP, ...tx });
+      expect(code(r), JSON.stringify(tx)).toBe(E.bad_params);
+      expect(shown).toEqual([]);
+    }
+    for (const tx of [{ type: "0x0" }, { type: "0x0", accessList: [] }, { type: "0x1", accessList: list }, { type: "0x1", gasPrice: "0x5" }, { type: "0x2", maxFeePerGas: "0x5", accessList: list }]) {
+      const { r } = await send({ to: SHOP, ...tx });
+      expect(() => decoded(r, { to: SHOP, ...tx }), JSON.stringify(tx)).not.toThrow();
+    }
   });
 
   it("refuses a field it does not know before the user sees anything: dropping it would sign something else", async () => {
@@ -325,6 +344,19 @@ describe("what the user reads", () => {
     expect(JSON.stringify(r)).not.toContain("NOBODY");
     const long = { domain: {}, types: { T: [{ name: "x", type: "uint8[]" }] }, primaryType: "T", message: { x: Array(500).fill(1) } };
     expect(code(await ask(w.core, "eth_signTypedData_v4", { chain: CHAIN, typedData: long }))).toBe(E.unsupported_tx); // nobody reads 500 rows
+  });
+
+  it("says when a fee is not all there is to pay, and when typed data is tied to no network", async () => {
+    const fee = async (chain: string) => {
+      const { core, shown } = evmWallet({ chains: [chain], signer: keySigner(KEY, [chain]) });
+      await ask(core, "eth_sendTransaction", { chain, tx: { to: SHOP, value: "0x1" } });
+      return shown[0]!.fee;
+    };
+    expect(await fee("eip155:8453")).toBe("up to 0.0000294 ETH, and this network's data fee on top");
+    expect(await fee("eip155:1440000")).toBe("up to 0.0000294 XRP");
+    const typed = (domain: object) => describeTypedData(parseTypedData({ domain, types: { A: [{ name: "x", type: "bool" }] }, primaryType: "A", message: { x: true } }), CHAIN).filter((r) => r.label === "Network");
+    expect(typed({ name: "Votes" })).toEqual([{ label: "Network", value: "Any: the message names none" }]);
+    expect(typed({ name: "Votes", chainId: 1449000 })).toEqual([{ label: "Network", value: "XRPL EVM Testnet" }]);
   });
 
   it("a wallet can explain more than the default does, or refuse", async () => {
