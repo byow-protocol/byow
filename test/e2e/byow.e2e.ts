@@ -192,6 +192,33 @@ describe.each(engines)("%s", (name, type) => {
     expect(await page.textContent("#error")).toContain("user_rejected");
   });
 
+  // The same page, the same handful of calls, and another kind of chain each time: nothing in the site's page code knows which.
+  it.each([
+    ["XRPL EVM", "eip155:1449000", /^0x[0-9a-fA-F]{40}$/, "#pay-xrp", ["1 XRP", "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", "XRPL EVM Testnet"]],
+    ["Stellar", "stellar:testnet", /^G[A-Z2-7]{55}$/, "#pay-xlm", ["5 XLM", "GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ"]],
+    ["Bitcoin", "bip122:00000000da84f2bafbbc53dee25a72ae", /^tb1q[a-z0-9]{38}$/, "#pay-tbtc", ["0.0002 tBTC", "tb1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3q0sl5k7"]],
+  ] as const)("signs in and pays on %s, in a popup and by link", async (_name, chain, address, pay, shown) => {
+    for (const carrier of ["window", "return"]) {
+      await fresh(`?chain=${chain}&carrier=${carrier}`);
+      const wallet = await connectTo(walletUrl());
+      await wallet.waitForSelector("#ask:not([hidden])");
+      expect(await wallet.textContent("#origin")).toBe(results.siteUrl);
+      await wallet.click("#approve");
+      await page.waitForSelector('#status[data-state="connected"]', { state: "attached" });
+      expect(await page.locator("#status").getAttribute("data-chain")).toBe(chain);
+      expect(await page.textContent("#me")).toMatch(address);
+
+      // In a popup the wallet's window is still there and is asked again. By link every request is a page of its own.
+      const [asked] = carrier === "window" ? [wallet, await page.click(pay)] : await Promise.all([ctx.waitForEvent("page"), page.click(pay)]);
+      await asked.waitForSelector("#ask:not([hidden])");
+      const rows = (await asked.textContent("#rows"))!;
+      for (const text of shown) expect(rows).toContain(text);
+      await asked.click("#approve");
+      await page.waitForFunction(() => document.getElementById("result")!.textContent !== "");
+      expect(JSON.parse((await page.textContent("#result"))!)).toMatchObject({ ok: true, hash: expect.stringMatching(/^(0x)?[0-9a-fA-F]{64}$/) });
+    }
+  });
+
   // The fix for the engine where a popup cannot be contained. Opened by link there is no opener at all, so the
   // same hostile page that hijacks an unisolated popup has nothing to steer. Not skipped anywhere.
   it("by link: a hostile wallet page has no handle on the site's tab, in every engine", async () => {

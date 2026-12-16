@@ -1,5 +1,5 @@
-// A site that has never heard of any wallet. This is ALL the server-side work BYOW asks of a webmaster:
-// issue a nonce, verify a proof, verify a signed blob against your own invoice. Nothing wallet-specific.
+// A site that has never heard of any wallet. This is ALL the server-side work BYOW asks of a webmaster: issue a nonce, check
+// the account that comes back (verifyAccount, one call for every chain), and check each payment against your own invoice.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -7,24 +7,73 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Wallet } from "xrpl";
-import { checkSignedPayment, verifySignIn } from "../../src/xrpl/verify.js";
+import { newChallenge, verifyAccount } from "../../src/index.js";
+import { BITCOIN_TESTNET4 } from "../../src/bitcoin/profile.js";
+import { bitcoinVerified, checkSignedTransfer } from "../../src/bitcoin/verify.js";
+import { checkSignedTx, evmVerified } from "../../src/evm/verify.js";
+import { buildPayment } from "../../src/stellar/profile.js";
+import { checkSignedPayment as checkStellarPayment, stellarVerified } from "../../src/stellar/verify.js";
+import { checkSignedPayment, xrplVerified } from "../../src/xrpl/verify.js";
 
 const PORT = Number(process.argv[2] ?? process.env.PORT ?? 5173);
 // The origin YOU serve. Never read it from the request: that is the whole point of origin binding.
 const ORIGIN = process.env.PUBLIC_ORIGIN ?? `http://localhost:${PORT}`;
-const CHAIN = "xrpl:1"; // the chain this site serves; the proof must name it
+const CHAINS = ["xrpl:1", "eip155:1449000", "stellar:testnet", BITCOIN_TESTNET4]; // the chains this site serves; a proof must name one
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
 
+/** One checking profile per kind of chain. With an rpc, smart accounts can sign in too. */
+const profiles = [xrplVerified({ origin: ORIGIN }), evmVerified({ origin: ORIGIN, rpc: { "eip155:1449000": "https://rpc.testnet.xrplevm.org" } }), stellarVerified({ origin: ORIGIN }), bitcoinVerified({ origin: ORIGIN })];
+
 const platform = process.env.PLATFORM_ADDRESS ?? Wallet.generate().classicAddress;
 const tokenIssuer = process.env.TOKEN_ISSUER ?? Wallet.generate().classicAddress;
+const SHOP = { evm: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", stellar: "GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ", bitcoin: "tb1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3q0sl5k7" };
 const RLUSD = "524C555344000000000000000000000000000000";
 const SOURCE_TAG = 12345; // demo only; a real site uses its own registered tag
 
 const challenges = new Map<string, number>(); // nonce -> expiry
-const sessions = new Map<string, { address: string }>();
-type Invoice = { id: string; owner: string; label: string; tx: Record<string, unknown>; paid: boolean; hash?: string };
+interface Account {
+  chain: string;
+  address: string;
+}
+const sessions = new Map<string, Account>();
+
+type Verdict = { ok: boolean; reason?: string; hash?: string; txid?: string };
+interface Invoice {
+  id: string;
+  owner: string;
+  label: string;
+  /** What to ask the wallet for... */
+  method: string;
+  params: Record<string, unknown>;
+  /** ...and whether what it signed is that. */
+  check(result: any): Verdict;
+  paid: boolean;
+}
 const invoices = new Map<string, Invoice>();
+
+/** What this visitor can pay with, on the chain their wallet is on. */
+function bill({ chain, address }: Account): Omit<Invoice, "id" | "owner" | "paid">[] {
+  if (chain.startsWith("eip155:")) {
+    const tx = { to: SHOP.evm, value: "0xde0b6b3a7640000" };
+    return [{ label: "1 XRP", method: "eth_sendTransaction", params: { chain, account: address, tx }, check: (r) => checkSignedTx(tx, String(r.raw), { chain, account: address }) }];
+  }
+  if (chain.startsWith("stellar:")) {
+    const invoice = { destination: SHOP.stellar, amount: "5", memo: crypto.randomBytes(6).toString("hex") };
+    // A real site reads the account's sequence number from the ledger (horizon().account(...)) first.
+    const xdr = buildPayment({ source: address, sequence: "1", ...invoice });
+    return [{ label: "5 XLM", method: "stellar_signTransaction", params: { chain, account: address, xdr }, check: (r) => checkStellarPayment(String(r.xdr), { chain, account: address, ...invoice }) }];
+  }
+  if (chain.startsWith("bip122:")) {
+    const recipients = [{ address: SHOP.bitcoin, amount: "20000" }]; // a real site gives every invoice an address of its own
+    return [{ label: "0.0002 tBTC", method: "bip122_sendTransfer", params: { chain, account: address, recipients }, check: (r) => checkSignedTransfer(recipients, String(r.tx), { chain }) }];
+  }
+  return ([["1 XRP", "1000000"], ["5 RLUSD", { currency: RLUSD, issuer: tokenIssuer, value: "5" }]] as const).map(([label, Amount]) => {
+    const tag = crypto.randomInt(1, 2 ** 31);
+    const tx_json = { TransactionType: "Payment", Destination: platform, Amount, DestinationTag: tag, SourceTag: SOURCE_TAG };
+    return { label, method: "xrpl_signTransaction", params: { chain, account: address, tx_json }, check: (r) => checkSignedPayment(String(r.tx_blob), { account: address, destination: platform, amount: Amount, destinationTag: tag, sourceTag: SOURCE_TAG, maxFeeDrops: 10_000n }) };
+  });
+}
 
 const json = (res: http.ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) => {
   res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
@@ -61,23 +110,22 @@ http
       const url = new URL(req.url ?? "/", ORIGIN);
 
       if (req.method === "POST" && url.pathname === "/api/challenge") {
-        const nonce = crypto.randomBytes(16).toString("base64url"); // 128 bits, [A-Za-z0-9_-]
+        const nonce = newChallenge();
         challenges.set(nonce, Date.now() + 5 * 60_000);
         return json(res, 200, { challenge: nonce });
       }
 
       if (req.method === "POST" && url.pathname === "/api/login") {
-        const { proof, challenge } = (await readJson(req)) as { proof: string; challenge: string };
+        const { account, challenge } = (await readJson(req)) as { account: unknown; challenge: string };
         const expiry = challenges.get(challenge);
         challenges.delete(challenge); // single use, even on failure
         if (!expiry || expiry < Date.now()) return json(res, 401, { error: "unknown or expired challenge" });
-        const check = verifySignIn(String(proof), { origin: ORIGIN, chain: CHAIN, challenge });
+        const check = await verifyAccount(account, { profiles, chains: CHAINS, challenge });
         if (!check.ok) return json(res, 401, { error: check.reason });
-        // A site guarding anything of value now looks the account up on a validated ledger and requires
-        // keyMayActFor(accountRoot, check.publicKey). This demo has no ledger to ask.
         const sid = crypto.randomBytes(16).toString("hex");
-        sessions.set(sid, { address: check.address });
-        return json(res, 200, { address: check.address }, { "set-cookie": `sid=${sid}; HttpOnly; SameSite=Strict; Path=/` });
+        const me = { chain: check.chain, address: check.address };
+        sessions.set(sid, me);
+        return json(res, 200, me, { "set-cookie": `sid=${sid}; HttpOnly; SameSite=Strict; Path=/` });
       }
 
       if (url.pathname.startsWith("/api/")) {
@@ -85,35 +133,20 @@ http
         if (!me) return json(res, 401, { error: "not logged in" });
 
         if (req.method === "POST" && url.pathname === "/api/invoices") {
-          const mk = (label: string, Amount: unknown): Invoice => {
-            const id = crypto.randomBytes(6).toString("hex");
-            const tx = { TransactionType: "Payment", Destination: platform, Amount, DestinationTag: crypto.randomInt(1, 2 ** 31), SourceTag: SOURCE_TAG };
-            const inv = { id, owner: me.address, label, tx, paid: false };
-            invoices.set(id, inv);
-            return inv;
-          };
-          const out = [mk("1 XRP", "1000000"), mk("5 RLUSD", { currency: RLUSD, issuer: tokenIssuer, value: "5" })];
-          return json(res, 200, out.map(({ id, label, tx }) => ({ id, label, tx })));
+          const made = bill(me).map((b) => ({ ...b, id: crypto.randomBytes(6).toString("hex"), owner: me.address, paid: false }));
+          for (const inv of made) invoices.set(inv.id, inv);
+          return json(res, 200, made.map(({ id, label, method, params }) => ({ id, label, method, params })));
         }
 
         if (req.method === "POST" && url.pathname === "/api/pay") {
-          const { invoiceId, tx_blob } = await readJson(req);
+          const { invoiceId, result } = await readJson(req);
           const inv = invoices.get(invoiceId);
           if (!inv || inv.owner !== me.address || inv.paid) return json(res, 404, { error: "no such open invoice" });
-          const t = inv.tx as { Destination: string; Amount: any; DestinationTag: number; SourceTag: number };
-          const check = checkSignedPayment(String(tx_blob), {
-            account: me.address,
-            destination: t.Destination,
-            amount: t.Amount,
-            destinationTag: t.DestinationTag,
-            sourceTag: t.SourceTag,
-            maxFeeDrops: 10_000n,
-          });
+          const check = inv.check(result ?? {});
           if (!check.ok) return json(res, 400, { error: check.reason });
           inv.paid = true;
-          inv.hash = check.hash;
-          // A real site now submits tx_blob itself and treats ONLY the validated ledger as truth.
-          return json(res, 200, { ok: true, hash: check.hash, submitted: false });
+          // A real site now submits the transaction itself and treats ONLY the ledger as truth.
+          return json(res, 200, { ok: true, hash: check.hash ?? check.txid, submitted: false });
         }
         return json(res, 404, { error: "not found" });
       }

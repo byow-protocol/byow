@@ -17,22 +17,22 @@
   table { width:100%; border-collapse:collapse; margin:16px 0; }
   td { padding:8px 0; border-top:1px solid var(--rule); vertical-align:top; }
   td:first-child { color:var(--mute); width:40%; }
-  td:last-child { font-family:ui-monospace,Menlo,monospace; word-break:break-all; }
+  td:last-child { font-family:ui-monospace,Menlo,monospace; word-break:break-all; white-space:pre-wrap; }
   .warn { color:var(--wax); font:12px/1.4 ui-sans-serif,system-ui; display:block; margin-top:2px; }
   .row { display:flex; gap:10px; }
   button { flex:1; padding:12px; font:600 15px ui-sans-serif,system-ui; border:1px solid var(--ink); background:transparent; color:var(--ink); cursor:pointer; }
   button#approve { background:var(--ink); color:var(--paper); }
-  code { font-family:ui-monospace,Menlo,monospace; font-size:13px; word-break:break-all; }
+  code { font-family:ui-monospace,Menlo,monospace; font-size:13px; word-break:break-all; white-space:pre-wrap; }
   [hidden] { display:none !important; }
 </style>
 </head>
 <body>
 <main>
   <h1>Toy Wallet</h1>
-  <div class="toy">A demo wallet. The seed sits in localStorage. Testnet only. Do not put money in it.</div>
+  <div class="toy">A demo wallet. Its secret sits in localStorage. Test networks only. Do not put money in it.</div>
 
   <section id="idle">
-    <p class="label">Your address</p>
+    <p class="label">Your addresses: XRP Ledger, EVM, Stellar, Bitcoin</p>
     <p><code id="addr"></code></p>
     <p id="idle-note">Open a site that supports BYOW, choose "use another wallet", and paste this page's URL.</p>
   </section>

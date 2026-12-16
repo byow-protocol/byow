@@ -9,8 +9,8 @@ const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", "
 
 http
   .createServer((req, res) => {
-    const url = new URL(req.url, "http://x");
-    const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+    const pathname = req.url.split(/[?#]/, 1)[0];
+    const rel = pathname === "/" ? "index.html" : pathname.slice(1);
     const file = path.resolve(dir, rel);
     if (!file.startsWith(dir + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
       res.writeHead(404).end("not found");
