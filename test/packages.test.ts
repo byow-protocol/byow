@@ -11,9 +11,12 @@ const sdk = read("package.json");
 const checker = read("check/package.json");
 
 describe("byow-protocol, the SDK", () => {
-  it("has no runtime dependencies and no command, and xrpl stays an optional peer", () => {
+  // Checking a signature takes a curve and a hash, and those are not things to write ourselves. noble's two packages are audited
+  // and depend on nothing else. They are ordinary dependencies because a site may already hold an older major of them (viem
+  // and ethers pin their own), whose defaults differ: a peer would resolve to that one.
+  it("depends on two audited crypto packages and nothing else, has no command, and leaves the chain libraries to the site", () => {
     expect(sdk.name).toBe("byow-protocol");
-    expect(sdk.dependencies).toBeUndefined();
+    expect(Object.keys(sdk.dependencies).sort()).toEqual(["@noble/curves", "@noble/hashes"]);
     expect(sdk.bin).toBeUndefined();
     expect(sdk.peerDependencies).toEqual({ xrpl: "^4.0.0 || ^5.0.0" });
     expect(sdk.peerDependenciesMeta).toEqual({ xrpl: { optional: true } });
@@ -24,10 +27,21 @@ describe("byow-protocol, the SDK", () => {
     expect(JSON.stringify(sdk.files)).not.toMatch(/check/);
   });
 
-  it("points every export at the build", () => {
+  it("the wire, the site SDK and the wallet kit import nothing at all from outside", () => {
+    const files = ["src/index.ts", "src/protocol.ts", "src/signin.ts", "src/link.ts", "src/mailbox.ts", ...["src/site", "src/wallet"].flatMap((d) => fs.readdirSync(path.join(root, d)).map((f) => `${d}/${f}`))];
+    for (const f of files) {
+      const from = [...fs.readFileSync(path.join(root, f), "utf8").matchAll(/^(?:import|export)[^;]*? from "([^"]+)";/gm)].filter((m) => !/^(?:import|export) type/.test(m[0])).map((m) => m[1]!);
+      expect(from.filter((x) => !x.startsWith(".")), f).toEqual([]);
+      // ...nor from a chain's folder: the core does not know that chains exist.
+      expect(from.filter((x) => /\/(xrpl|evm|stellar|bitcoin)\//.test(x)), f).toEqual([]);
+    }
+  });
+
+  it("points every export at the build, and at a file that has a source", () => {
     for (const [name, target] of Object.entries<any>(sdk.exports)) {
       const files: string[] = typeof target === "string" ? [target] : Object.values(target);
       for (const f of files) expect(f, name).toMatch(/^\.\/(dist\/|package\.json$)/);
+      for (const f of files.filter((x) => x.endsWith(".js"))) expect(fs.existsSync(path.join(root, f.replace("./dist/", "src/").replace(/\.js$/, ".ts"))), `${name} -> ${f}`).toBe(true);
     }
   });
 });

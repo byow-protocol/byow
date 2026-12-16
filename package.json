@@ -52,9 +52,37 @@
       "types": "./dist/xrpl/signer.d.ts",
       "default": "./dist/xrpl/signer.js"
     },
+    "./xrpl/verify": {
+      "types": "./dist/xrpl/verify.d.ts",
+      "default": "./dist/xrpl/verify.js"
+    },
     "./verify": {
       "types": "./dist/xrpl/verify.d.ts",
       "default": "./dist/xrpl/verify.js"
+    },
+    "./evm": {
+      "types": "./dist/evm/profile.d.ts",
+      "default": "./dist/evm/profile.js"
+    },
+    "./evm/verify": {
+      "types": "./dist/evm/verify.d.ts",
+      "default": "./dist/evm/verify.js"
+    },
+    "./evm/wallet": {
+      "types": "./dist/evm/wallet.d.ts",
+      "default": "./dist/evm/wallet.js"
+    },
+    "./evm/signer": {
+      "types": "./dist/evm/signer.d.ts",
+      "default": "./dist/evm/signer.js"
+    },
+    "./evm/provider": {
+      "types": "./dist/evm/provider.d.ts",
+      "default": "./dist/evm/provider.js"
+    },
+    "./evm/injected": {
+      "types": "./dist/evm/injected.d.ts",
+      "default": "./dist/evm/injected.js"
     },
     "./package.json": "./package.json"
   },
@@ -85,10 +113,13 @@
     }
   },
   "devDependencies": {
+    "@scure/btc-signer": "2.5.0",
     "@types/node": "^22.0.0",
     "esbuild": "0.28.1",
+    "ethers": "6.17.0",
     "playwright": "1.62.0",
     "typescript": "5.9.3",
+    "viem": "2.58.13",
     "vitest": "4.1.10",
     "xahau-binary-codec": "2.3.1",
     "xrpl": "5.0.0"
@@ -96,5 +127,9 @@
   "publishConfig": {
     "access": "public",
     "tag": "next"
+  },
+  "dependencies": {
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^2.4.0"
   }
 }
