@@ -29,6 +29,12 @@ describe("byow-check arguments", () => {
     expect(run(["--", "w"]).target).toBe("w");
   });
 
+  it("--rpc takes the URL of a node", () => {
+    expect(run(["w", "--rpc", "https://rpc.example/"]).rpc).toBe("https://rpc.example/");
+    expect(run(["w"]).rpc).toBeUndefined();
+    for (const bad of [["w", "--rpc"], ["w", "--rpc", "nope"], ["w", "--rpc=ftp://x"]]) expect(usage(bad)).toMatch(/--rpc needs a URL/);
+  });
+
   it("--browser all means the three engines", () => {
     expect(run(["w", "--browser", "all"])).toMatchObject({ browsers: ["chromium", "webkit", "firefox"], all: true });
   });
