@@ -25,6 +25,8 @@ export interface AnswerLinkOptions {
   signal?: AbortSignal;
   /** Unix ms. Injected for tests. */
   now?: () => number;
+  /** First pause before trying again to deliver an answer; it doubles each time. Default 500 ms. */
+  retryMs?: number;
 }
 
 /**
@@ -70,19 +72,40 @@ export async function answerLink(core: WalletCore, linkText: string, o: AnswerLi
           originProof: origin ? "delivery" : "none",
           carrier: "link",
           ...(o.signal ? { signal: o.signal } : {}),
+          ...(link.expires === undefined ? {} : { expires: link.expires }),
         })
       ).response;
 
   if (!response) return { response: null, delivered: "none" };
   if (link.mailbox) {
-    const box = await seal(link.key!, "response", response);
-    const r = await doFetch(`${link.mailbox}/response`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ box }), ...(o.signal ? { signal: o.signal } : {}) });
-    // The site stopped waiting (or was answered already). The user should know their approval reached nobody.
-    if (!r.ok) throw new ByowError("expired", "The site is no longer waiting for this answer.");
+    await deliver(doFetch, `${link.mailbox}/response`, await seal(link.key!, "response", response), o);
     return { response, delivered: "mailbox", ...(link.returnUrl ? { returnTo: link.returnUrl } : {}) };
   }
   if (link.returnUrl) return { response, delivered: "return", returnTo: formatAnswerLink(link.returnUrl, response, link.version) };
   return { response, delivered: "none" };
+}
+
+/**
+ * Leave the answer in the mailbox. The user has already approved, and the transaction may already be on its way, so one
+ * dropped connection must not lose the answer: try again for a while before giving up.
+ */
+async function deliver(doFetch: typeof fetch, url: string, box: string, o: AnswerLinkOptions): Promise<void> {
+  const attempts = 5;
+  let unsure = false; // an earlier attempt may have arrived without our hearing so
+  for (let i = 1; ; i++) {
+    let r: Response | undefined;
+    try {
+      r = await doFetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ box }), ...(o.signal ? { signal: o.signal } : {}) });
+    } catch (e) {
+      if (o.signal?.aborted) throw e;
+      unsure = true;
+    }
+    if (r?.ok || (r?.status === 409 && unsure)) return;
+    // The site stopped waiting (or was answered already). The user should know their approval reached nobody.
+    if (r && r.status < 500) throw new ByowError("expired", "The site is no longer waiting for this answer.");
+    if (i === attempts) throw new ByowError("internal", "The answer could not be delivered: the site's mailbox cannot be reached.");
+    await new Promise((res) => setTimeout(res, (o.retryMs ?? 500) * 2 ** (i - 1)));
+  }
 }
 
 type LinkWindow = { location: { href: string; replace(url: string): void }; history?: { replaceState(data: unknown, unused: string, url?: string): void }; document?: { referrer: string } };

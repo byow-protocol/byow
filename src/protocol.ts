@@ -101,9 +101,9 @@ export function sanitizeData(v: unknown, depth = 0, budget = { nodes: 64 }): unk
   return undefined;
 }
 
-/** Strip anything that can make text read differently than it is, then cap it. */
+/** Strip anything that can make text read differently than it is, then cap it (never through the middle of a character). */
 export function safeText(s: string, max = 200): string {
-  return s.replace(UNSAFE_TEXT_G, "").trim().slice(0, max);
+  return s.replace(UNSAFE_TEXT_G, "").trim().slice(0, max).replace(/[\uD800-\uDBFF]$/, "");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -242,7 +242,8 @@ function parseOwnCopy(data: unknown): Parsed {
 
 export const rpcRequest = (id: string, method: string, params: Record<string, unknown> = {}): RpcRequest => ({ jsonrpc: "2.0", id, method, params });
 
-export const rpcResult = (id: string, result: unknown): RpcResponse => ({ jsonrpc: "2.0", id, result });
+/** A handler with nothing to say answers null: JSON drops `undefined`, and a response with neither result nor error is not one. */
+export const rpcResult = (id: string, result: unknown): RpcResponse => ({ jsonrpc: "2.0", id, result: result === undefined ? null : result });
 
 export const rpcError = (id: string, e: { code: WireErrorCode; message: string; data?: unknown }): RpcResponse => ({
   jsonrpc: "2.0",
@@ -349,11 +350,17 @@ export interface Profile {
   family: string;
   /** Methods this profile defines. */
   methods: readonly string[];
+  /** The method that shares an account: what `ByowWallet.connect()` sends and `verifyAccount()` checks. */
+  connect?: string;
+  /** True when parseResult also verifies (signatures, proofs), and not only the shape of an answer. */
+  verifies?: true;
+  /** Turn what a developer naturally writes (a bigint amount, say) into what travels. Runs first. Throws bad_params. */
+  prepareParams?(method: string, params: Record<string, unknown>): Record<string, unknown>;
   /** Site-side pre-flight so a doomed request never reaches a wallet. Structural only. Throws bad_params. */
   validateParams(method: string, params: Record<string, unknown>): void;
   /** Refuse before any UI when the manifest already says the wallet will not do this. */
   preflight?(method: string, params: Record<string, unknown>, manifest: Manifest): void;
-  /** Strict parse of a method result against what was asked. Throws invalid_response. */
+  /** Strict parse of a method result against what was asked. Throws invalid_response. May return a promise. */
   parseResult(method: string, result: unknown, params: Record<string, unknown>): unknown;
 }
 

@@ -146,9 +146,11 @@ describe.each([
     const tx = decode(ok()) as Record<string, string>;
     const stranger = w === ED ? SECP : ED;
     expect(verifySignIn(encode({ ...tx, SigningPubKey: stranger.publicKey }), want()).ok).toBe(false);
-    // Another account's name on a signature that still verifies is a claim for the ledger to refuse, not this check (keyMayActFor).
-    const named = verifySignIn(signIn(w, { Account: stranger.classicAddress }), want());
-    expect(named).toMatchObject({ ok: true, address: stranger.classicAddress, masterKey: false });
+    // Another account's name on a signature that still verifies. Only the ledger can say the key may act for it, so without
+    // a caller that promises to ask, this is not a sign-in.
+    const named = signIn(w, { Account: stranger.classicAddress });
+    expect(verifySignIn(named, want())).toMatchObject({ ok: false, reason: expect.stringContaining("not this account's own") });
+    expect(verifySignIn(named, want({ allowOtherKeys: true }))).toMatchObject({ ok: true, address: stranger.classicAddress, masterKey: false });
   });
 
   it("refuses a blob that is not in canonical form, so the hash is the one the ledger uses", () => {
@@ -175,10 +177,32 @@ describe.each([
   });
 });
 
-describe("verifySignIn: masterKey and the regular key", () => {
-  it("masterKey is true for the account's own key, false for another's", () => {
+describe("verifySignIn: whose key signed", () => {
+  it("SECURITY: somebody else's key cannot sign in as an account, however valid its signature", () => {
+    // 0.2.0-draft.1 answered ok: true here with masterKey: false, and the README's server code looked only at ok:
+    // anyone could have signed in as anyone.
+    const attacker = Wallet.generate();
+    const victim = Wallet.generate().classicAddress;
+    const proof = signIn(attacker, { Account: victim });
+    expect(verifySignIn(proof, want()).ok).toBe(false);
+    for (const allowOtherKeys of [undefined, false, "yes", 1]) expect(verifySignIn(proof, want({ allowOtherKeys })).ok, String(allowOtherKeys)).toBe(false);
+  });
+
+  it("masterKey is true for the account's own key, and false only when the caller asked for other keys", () => {
     expect(verifySignIn(signIn(ED), want())).toMatchObject({ ok: true, masterKey: true });
-    expect(verifySignIn(signIn(ED, { Account: SECP.classicAddress }), want())).toMatchObject({ ok: true, masterKey: false });
+    expect(verifySignIn(signIn(ED, { Account: SECP.classicAddress }), want({ allowOtherKeys: true }))).toMatchObject({ ok: true, masterKey: false });
+  });
+
+  it("SECURITY: a verifier with no nonce refuses everything, instead of matching a proof that has none either", () => {
+    for (const challenge of [undefined, null, "", "short", 12345678]) {
+      const proof = signIn(ED, {}, { challenge });
+      expect(verifySignIn(proof, want({ challenge })), String(challenge)).toMatchObject({ ok: false, reason: expect.stringContaining("no valid challenge") });
+    }
+  });
+
+  it("takes an origin with a trailing slash for the origin it is, and still refuses what is not one of the site's", () => {
+    expect(verifySignIn(signIn(ED), want({ origin: ORIGIN + "/" })).ok).toBe(true);
+    expect(() => verifySignIn(signIn(ED), want({ origin: "not an origin" }))).toThrow(TypeError); // a configuration mistake is not a visitor's fault
   });
 });
 
@@ -393,6 +417,13 @@ describe("checkSignedPayment", () => {
     expect(checkSignedPayment(blob({ TransactionType: "TrustSet", LimitAmount: { currency: "USD", issuer, value: "1" }, Destination: undefined, Amount: undefined, DestinationTag: undefined }), base)).toMatchObject({ ok: false, reason: "not a Payment" });
   });
 
+  it("binds a payment to an invoice by InvoiceID too", () => {
+    const InvoiceID = "AB".repeat(32);
+    expect(checkSignedPayment(blob({ InvoiceID }), { ...base, invoiceId: InvoiceID.toLowerCase() }).ok).toBe(true);
+    expect(checkSignedPayment(blob({ InvoiceID }), { ...base, invoiceId: "CD".repeat(32) })).toMatchObject({ ok: false, reason: "wrong InvoiceID" });
+    expect(checkSignedPayment(blob(), { ...base, invoiceId: InvoiceID })).toMatchObject({ ok: false, reason: "wrong InvoiceID" });
+  });
+
   it("rejects a tampered blob", () => {
     const b = blob();
     const flipped = b.slice(0, 40) + (b[40] === "A" ? "B" : "A") + b.slice(41);
@@ -515,6 +546,28 @@ describe("xrplVerified", () => {
     expect(() => profile.parseResult("xrpl_signTransaction", goodResult, sp)).toThrow(expect.objectContaining(invalid));
     expect(profile.parseResult("xrpl_signTransaction", goodResult, { ...signParams, account: ED.classicAddress })).toMatchObject({ hash: good.hash });
     expect(() => profile.parseResult("xrpl_signTransaction", goodResult, { ...signParams, tx_json: { ...requested, Account: SECP.classicAddress } })).toThrow(expect.objectContaining(invalid));
+  });
+
+  it("accepts only the account's own key, unless it can ask the ledger", async () => {
+    const other = connectResult(ED, signIn(ED, { Account: SECP.classicAddress }, { iat: Math.floor(Date.now() / 1000) }));
+    const claim = { ...other, address: SECP.classicAddress };
+    expect(() => profile.parseResult("xrpl_connect", claim, connectParams)).toThrow(expect.objectContaining(invalid));
+    const asking = (root: unknown) => xrplVerified({ origin: ORIGIN, accountRoot: async () => root as never }).parseResult("xrpl_connect", claim, connectParams) as Promise<unknown>;
+    await expect(asking({ Account: SECP.classicAddress, RegularKey: ED.classicAddress })).resolves.toMatchObject({ address: SECP.classicAddress });
+    await expect(asking({ Account: SECP.classicAddress })).rejects.toMatchObject(invalid);
+    await expect(asking(null)).rejects.toMatchObject(invalid); // an account the ledger has never seen has no regular key
+  });
+
+  it("with a ledger to ask, a disabled master key no longer signs in, and a failed lookup is not a yes", async () => {
+    const own = (root: () => unknown) => xrplVerified({ origin: ORIGIN, accountRoot: root as never }).parseResult("xrpl_connect", connectResult(), connectParams) as Promise<unknown>;
+    await expect(own(() => ({ Account: ED.classicAddress }))).resolves.toMatchObject({ address: ED.classicAddress });
+    await expect(own(() => null)).resolves.toMatchObject({ address: ED.classicAddress }); // brand new, not on the ledger yet
+    await expect(own(() => ({ Account: ED.classicAddress, Flags: 0x00100000 }))).rejects.toMatchObject(invalid);
+    await expect(own(async () => { throw new Error("the ledger did not answer"); })).rejects.toThrow("the ledger did not answer");
+  });
+
+  it("with no page and no origin given, says what is missing instead of failing on a global", () => {
+    expect(() => xrplVerified().parseResult("xrpl_connect", connectResult(), connectParams)).toThrow(/pass \{ origin \}/);
   });
 
   it("still applies the plain shape checks first", () => {

@@ -135,6 +135,10 @@ describe("rpc builders", () => {
     }
   });
 
+  it("a result of nothing travels as null: JSON would drop undefined and leave something that is not a response", () => {
+    expect(parseMessage(JSON.parse(JSON.stringify(rpcResult("a", undefined))))).toEqual({ kind: "response", id: "a", ok: true, result: null });
+  });
+
   it("builds results and requests", () => {
     expect(rpcResult("a", { x: 1 })).toEqual({ jsonrpc: "2.0", id: "a", result: { x: 1 } });
     expect(rpcRequest("a", "byow_info")).toEqual({ jsonrpc: "2.0", id: "a", method: "byow_info", params: {} });
@@ -234,6 +238,11 @@ describe("parseManifest", () => {
 describe("safeText and toWireError", () => {
   it("removes text that reads differently than it is", () => {
     expect(safeText("a‪b⁦c​d")).toBe("abcd");
+  });
+  it("never cuts a character in half: half of one is not text", () => {
+    expect(safeText("a".repeat(9) + "\u{1F600}", 10)).toBe("a".repeat(9));
+    expect(safeText("a".repeat(8) + "\u{1F600}", 10)).toBe("a".repeat(8) + "\u{1F600}");
+    expect(/\p{Cs}/u.test(safeText("\u{1F600}".repeat(100), 21))).toBe(false); // no lone surrogate
   });
   it("never leaks an arbitrary exception message to the site", () => {
     expect(toWireError(new Error("seed is sEdSECRET at /Users/shane/x"))).toEqual({ code: "internal", message: "the wallet failed to process the request" });

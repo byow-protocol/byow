@@ -126,6 +126,16 @@ describe("rememberedWallets", () => {
     r.forget("https://a.example"); // remembered as ".../", forgotten without the slash
     expect(r.list()).toEqual([]);
   });
+  it("takes what the user typed, a bare domain included, exactly as connecting does", () => {
+    const s = mem();
+    const r = rememberedWallets(s);
+    r.remember("wallet.example", "W");
+    expect(r.list()[0]).toMatchObject({ url: "https://wallet.example/.well-known/byow", origin: "https://wallet.example" });
+    expect(new ByowWallet(r.list()[0]!.url, { isolateOpener: false }).carrier.kind).toBe("window"); // and what it stored can be opened again
+    r.forget("wallet.example");
+    expect(r.list()).toEqual([]);
+    expect(() => r.remember("javascript:alert(1)", "X")).toThrow(expect.objectContaining({ code: "invalid_wallet_url" }));
+  });
   it("stores only a URL, a claimed name and a claimed icon, on the site's own storage", () => {
     const s = mem();
     rememberedWallets(s).remember("https://a.example/app?x=1", "A");
@@ -196,27 +206,27 @@ describe("ByowWallet.request preflight", () => {
     expect(c.call).not.toHaveBeenCalled();
   });
 
-  it("hands a valid request to its carrier, and the carrier's check refuses what the manifest rules out", async () => {
+  it("hands a valid request to its carrier, and choosing against the manifest refuses what it rules out", async () => {
     const c = carrier();
     const w = new ByowWallet(c, { profiles: [xrpl] });
     await w.request("xrpl_connect", { chain: "xrpl:1" }).catch(() => {});
     expect(c.call).toHaveBeenCalledTimes(1);
-    const spec = c.call.mock.calls[0]![0] as { method: string; params: unknown; check(m: unknown): void };
+    const spec = c.call.mock.calls[0]![0] as { method: string; params: unknown; choose(m: unknown): unknown };
     expect(spec).toMatchObject({ method: "xrpl_connect", params: { chain: "xrpl:1" } });
     const m = (over: object) => ({ name: "W", versions: ["0.2"], chains: ["xrpl:1"], methods: ["byow_info", "xrpl_connect"], ...over });
-    expect(() => spec.check(m({}))).not.toThrow();
-    expect(() => spec.check(m({ methods: ["byow_info"] }))).toThrow(expect.objectContaining({ code: "unsupported_method" }));
-    expect(() => spec.check(m({ chains: ["xrpl:0"] }))).toThrow(expect.objectContaining({ code: "unsupported_chain" }));
+    expect(spec.choose(m({}))).toEqual({ method: "xrpl_connect", params: { chain: "xrpl:1" } });
+    expect(() => spec.choose(m({ methods: ["byow_info"] }))).toThrow(expect.objectContaining({ code: "unsupported_method" }));
+    expect(() => spec.choose(m({ chains: ["xrpl:0"] }))).toThrow(expect.objectContaining({ code: "unsupported_chain" }));
   });
 
-  it("the carrier's check applies the profile's preflight: a manifest that does not list the transaction type refuses it", async () => {
+  it("choosing applies the profile's preflight: a manifest that does not list the transaction type refuses it", async () => {
     const c = carrier();
     const w = new ByowWallet(c, { profiles: [xrpl] });
     await w.request("xrpl_signTransaction", { chain: "xrpl:1", tx_json: { TransactionType: "OfferCreate" } }).catch(() => {});
-    const spec = c.call.mock.calls[0]![0] as { check(m: unknown): void };
+    const spec = c.call.mock.calls[0]![0] as { choose(m: unknown): unknown };
     const m = (transactions?: object) => ({ name: "W", versions: ["0.2"], chains: ["xrpl:1"], methods: ["byow_info", "xrpl_signTransaction"], ...(transactions ? { transactions } : {}) });
-    expect(() => spec.check(m({ xrpl: ["Payment"] }))).toThrow(expect.objectContaining({ code: "unsupported_tx" }));
-    expect(() => spec.check(m({ xrpl: "*" }))).not.toThrow();
-    expect(() => spec.check(m())).not.toThrow();
+    expect(() => spec.choose(m({ xrpl: ["Payment"] }))).toThrow(expect.objectContaining({ code: "unsupported_tx" }));
+    expect(() => spec.choose(m({ xrpl: "*" }))).not.toThrow();
+    expect(() => spec.choose(m())).not.toThrow();
   });
 });

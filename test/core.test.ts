@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { ByowError, SDK_ERROR_CODES, WIRE_ERRORS, type ErrorCode, type WireErrorCode } from "../src/protocol.js";
-import { createWalletCore, type Asker, type Handler, type HandlerContext, type Outcome, type WalletCoreOptions } from "../src/wallet/core.js";
+import { assertWanted, createWalletCore, type Asker, type Handler, type HandlerContext, type Outcome, type WalletCoreOptions } from "../src/wallet/core.js";
 
 const SITE = "https://site.example";
 const ASKER: Asker = { origin: SITE, originProof: "browser", carrier: "window" };
@@ -434,6 +434,21 @@ describe("what a handler is given", () => {
     expect(calls[0]!.ctx.signal.aborted).toBe(false);
   });
 
+  it("a link's expiry reaches the handler, and assertWanted is how it asks whether anybody is still waiting", async () => {
+    const { core, calls } = make();
+    await core.handle(msg("h1", "test_do"), { origin: SITE, originProof: "delivery", carrier: "link", expires: 1000 });
+    const { ctx } = calls[0]!;
+    expect(ctx.expires).toBe(1000);
+    expect(() => assertWanted(ctx, () => 1000_999)).not.toThrow(); // the last second still counts (SPEC 8.6: past `e`)
+    expect(() => assertWanted(ctx, () => 1001_000)).toThrow(expect.objectContaining({ code: "expired" }));
+    await core.handle(msg("h2", "test_do"), ASKER);
+    expect("expires" in calls[1]!.ctx).toBe(false);
+    expect(() => assertWanted(calls[1]!.ctx, () => Number.MAX_SAFE_INTEGER)).not.toThrow(); // no expiry, no limit
+    const ac = new AbortController();
+    ac.abort();
+    expect(() => assertWanted({ signal: ac.signal })).toThrow(expect.objectContaining({ code: "user_rejected" }));
+  });
+
   it("onPending fires with the method name before the handler runs, once per handled request", async () => {
     const order: string[] = [];
     const { core } = make({}, { test_order: () => (order.push("handler"), 1) });
@@ -464,7 +479,7 @@ describe("what comes out", () => {
     const out = await core.handle(msg("v1", "test_void"), ASKER);
     expect(out.response).toMatchObject({ jsonrpc: "2.0", id: "v1" });
     // JSON has no undefined: what travels must still be a response, not a silent drop.
-    expect(JSON.parse(JSON.stringify(out.response))).toMatchObject({ jsonrpc: "2.0", id: "v1" });
+    expect(JSON.parse(JSON.stringify(out.response))).toEqual({ jsonrpc: "2.0", id: "v1", result: null });
   });
 
   it("a response carries a result or an error, never both", async () => {

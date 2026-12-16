@@ -84,9 +84,9 @@ function pageCarrier(request: PageRequest, versions: string[], o: PageOptions): 
         if (!v) throw new ByowError("unsupported_version", "No protocol version in common with this wallet.", { wallet: versions, sdk: SUPPORTED_VERSIONS });
         const manifest = parseManifest(await call(CORE_INFO, {}, 10_000));
         if (!manifest.versions.includes(v)) throw new ByowError("invalid_response", "Wallet manifest does not list the version it announced.");
-        spec.check(manifest);
+        const req = spec.choose(manifest);
         const info: WalletInfo = { carrier: "page", origin: null, manifest };
-        return { result: await call(spec.method, spec.params, timeoutMs), info };
+        return { result: await call(req.method, req.params, timeoutMs), info };
       } finally {
         busy = false;
       }

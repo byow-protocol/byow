@@ -138,10 +138,10 @@ export function windowCarrier(walletUrl: string | URL, options: WindowOptions = 
 
           const manifest = parseManifest(await chan.call(CORE_INFO, {}, 10_000));
           if (!manifest.versions.includes(v)) throw new ByowError("invalid_response", "Wallet manifest does not list the version it announced.");
-          spec.check(manifest); // refuse here, before the user is shown anything
+          const request = spec.choose(manifest); // refuses here, before the user is shown anything
           const info: WalletInfo = { carrier: "window", origin: wallet.origin, manifest, isolation };
 
-          const result = await chan.call(spec.method, spec.params, opts.requestTimeoutMs, true);
+          const result = await chan.call(request.method, request.params, opts.requestTimeoutMs, true);
           return { result, info };
         } catch (e) {
           if (e instanceof ByowError && GIVE_UP.includes(e.code)) {
@@ -189,13 +189,24 @@ class Channel {
 
   ready(timeoutMs: number): Promise<{ origin: string; versions: string[] }> {
     return new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new ByowError("timeout", NO_READY_HINT)), timeoutMs);
-      this.onReady = (w) => {
+      const done = () => {
         clearTimeout(t);
+        clearInterval(gone);
+      };
+      const t = setTimeout(() => this.onFatal?.(new ByowError("timeout", NO_READY_HINT)), timeoutMs);
+      // A window that stays closed will never speak: the user shut it, or a COOP header cut it off (which looks the same from
+      // here). Either way there is nothing to wait for. Three looks in a row, so that a window still opening is not mistaken.
+      let looks = 0;
+      const gone = setInterval(() => {
+        looks = this.win.closed ? looks + 1 : 0;
+        if (looks >= 3) this.onFatal?.(new ByowError("timeout", NO_READY_HINT));
+      }, 300);
+      this.onReady = (w) => {
+        done();
         resolve(w);
       };
       this.onFatal = (e) => {
-        clearTimeout(t);
+        done();
         reject(e);
       };
     });
@@ -249,11 +260,13 @@ class Channel {
       this.onReady?.({ origin: ev.origin, versions: msg.versions });
       return;
     }
-    if (!this.pinned || msg.kind !== "response") return;
+    if (!this.pinned || (msg.kind !== "response" && msg.kind !== "malformed") || msg.id === undefined) return;
     const done = this.pending.get(msg.id);
     if (!done) return;
     this.pending.delete(msg.id);
-    if (msg.ok) done({ ok: true, result: msg.result });
+    // An answer that is too large or not JSON is still the answer. Waiting out the timeout would only hide why.
+    if (msg.kind === "malformed") done({ ok: false, error: new ByowError("invalid_response", `The wallet's answer is not a valid message: ${msg.why}.`) });
+    else if (msg.ok) done({ ok: true, result: msg.result });
     else done({ ok: false, error: fromWireError(msg.error) });
   };
 }

@@ -4,7 +4,7 @@
 // Everything a wallet says is untrusted input. This file's job is to make sure that is true in code: nothing
 // goes out that a registered profile has not validated, and nothing comes back without being parsed by one.
 
-import { ByowError, chainFamily, isChainId, isPlainObject, type Manifest, type Profile } from "../protocol.js";
+import { ByowError, MAX_MESSAGE_CHARS, chainFamily, isChainId, isJsonValue, isPlainObject, type Manifest, type Profile } from "../protocol.js";
 import { windowCarrier, type Isolation, type WindowOptions } from "./window.js";
 
 export type CarrierKind = "window" | "page" | "link";
@@ -20,11 +20,20 @@ export interface WalletInfo {
   isolation?: Isolation;
 }
 
-export interface CallSpec {
+export interface RequestToSend {
   method: string;
   params: Record<string, unknown>;
-  /** Throws to stop before the user is shown anything. Carriers that can read the manifest first must call it. */
-  check(manifest: Manifest): void;
+}
+
+/** `method` and `params` are what to send when the wallet cannot be asked first (a link has no handshake). */
+export interface CallSpec extends RequestToSend {
+  /** Every chain this request could be made for, best first. For a carrier whose wallets do not list their chains. */
+  readonly chains: readonly string[];
+  /**
+   * What to send to a wallet that has said what it can do. A carrier that can read the manifest MUST call this first and
+   * send what it returns. Throws to stop before the user is shown anything.
+   */
+  choose(manifest: Manifest): RequestToSend;
 }
 
 /** One way of handing a request to a wallet. `call` MUST do any window.open synchronously: it runs inside a click. */
@@ -38,7 +47,65 @@ export interface ByowOptions extends WindowOptions {
   profiles?: Profile[];
 }
 
+export interface ConnectOptions {
+  /**
+   * The chains this site can work with, best first: ["eip155:1440000", "xrpl:0", "stellar:pubnet"]. The first one the wallet
+   * supports is used. A link cannot ask first, so there it is the first in the list.
+   */
+  chains: readonly string[];
+  /** Your server's nonce, for proof of control. `newChallenge()` makes one that is valid on every chain. */
+  challenge?: string;
+}
+
+/** An account on some chain. A claim until its proof is verified: hand the whole object to `verifyAccount` on your server. */
+export interface Account {
+  chain: string;
+  address: string;
+  publicKey?: string;
+  /** Present when a challenge was sent. What it holds differs by chain, and nothing but the verifier needs to know. */
+  proof?: unknown;
+}
+
 const isCarrier = (x: unknown): x is Carrier => isPlainObject(x) && typeof x.call === "function" && typeof x.kind === "string";
+
+interface Prepared extends RequestToSend {
+  profile: Profile;
+}
+
+/**
+ * The request as it travels, taken now. What comes back is checked against this copy, so it has to be what the wallet
+ * was sent: not an object the page went on editing, and not one with fields set to undefined, which never travel.
+ */
+function ownCopy(params: Record<string, unknown>): Record<string, unknown> {
+  if (!isJsonValue(params)) throw new ByowError("bad_params", "params must be plain JSON: no bigint, Date, Map, function or cycle");
+  const text = JSON.stringify(params);
+  if (text.length > MAX_MESSAGE_CHARS - 1024) throw new ByowError("bad_params", "params are too large: a wallet will not read a message over 256 KiB");
+  return JSON.parse(text) as Record<string, unknown>;
+}
+
+/** Throws if the manifest already says this wallet will not do this. */
+function checkManifest(r: Prepared, m: Manifest): void {
+  if (!m.methods.includes(r.method)) throw new ByowError("unsupported_method", `This wallet does not implement ${r.method}.`, { wallet: m.methods });
+  const chain = r.params.chain as string | undefined;
+  if (chain && !m.chains.includes(chain)) throw new ByowError("unsupported_chain", `This wallet does not support ${chain}.`, { wallet: m.chains });
+  r.profile.preflight?.(r.method, r.params, m);
+}
+
+function pick(candidates: readonly Prepared[], m: Manifest): Prepared {
+  if (candidates.length === 1) {
+    checkManifest(candidates[0]!, m);
+    return candidates[0]!;
+  }
+  for (const c of candidates) {
+    try {
+      checkManifest(c, m);
+      return c;
+    } catch {
+      /* the next one, then */
+    }
+  }
+  throw new ByowError("unsupported_chain", "This wallet supports none of the chains this site works with.", { wallet: m.chains, site: candidates.map((c) => c.params.chain) });
+}
 
 export class ByowWallet {
   readonly carrier: Carrier;
@@ -56,39 +123,66 @@ export class ByowWallet {
   }
 
   /**
-   * Send a method defined by a registered profile (e.g. xrpl_connect, xrpl_signTransaction).
-   * Needs a user gesture on the window carrier, and does no awaiting before the window opens.
+   * Ask for an account on whichever of your chains this wallet supports, with proof when you send a challenge. The same
+   * call for every chain you registered a profile for. Needs a user gesture on the window carrier.
    */
-  request<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-    let profile: Profile;
+  connect<T extends Account = Account>(o: ConnectOptions): Promise<T> {
+    let candidates: Prepared[];
     try {
-      const found = this.profiles.find((p) => p.methods.includes(method));
-      if (!found) throw new ByowError("unsupported_method", `No profile registered for ${method}; this SDK will not return a result it cannot validate.`);
-      profile = found;
-      if (!isPlainObject(params)) throw new ByowError("bad_params", "params must be an object");
-      if (params.chain !== undefined) {
-        if (!isChainId(params.chain)) throw new ByowError("bad_params", "params.chain must be a CAIP-2 chain id");
-        if (chainFamily(params.chain) !== profile.family) throw new ByowError("bad_params", `${method} does not apply to ${params.chain}`);
-      }
-      profile.validateParams(method, params); // fail before a wallet ever hears about it
+      if (!Array.isArray(o.chains) || o.chains.length === 0) throw new ByowError("bad_params", "chains must list at least one chain");
+      candidates = o.chains.map((chain) => {
+        const profile = isChainId(chain) ? this.profiles.find((p) => p.family === chainFamily(chain) && p.connect) : undefined;
+        if (!profile) throw new ByowError("bad_params", `No profile registered for ${String(chain)}`);
+        return this.prepare(profile.connect!, { chain, ...(o.challenge === undefined ? {} : { challenge: o.challenge }) });
+      });
     } catch (e) {
       return Promise.reject(e);
     }
-    const chain = params.chain as string | undefined;
-    return this.carrier
-      .call({
-        method,
-        params,
-        check(m) {
-          if (!m.methods.includes(method)) throw new ByowError("unsupported_method", `This wallet does not implement ${method}.`, { wallet: m.methods });
-          if (chain && !m.chains.includes(chain)) throw new ByowError("unsupported_chain", `This wallet does not support ${chain}.`, { wallet: m.chains });
-          profile.preflight?.(method, params, m);
-        },
-      })
-      .then(({ result, info }) => {
-        const parsed = profile.parseResult(method, result, params) as T;
-        this.lastInfo = info;
-        return parsed;
-      });
+    return this.send(candidates).then(({ result, sent }) => ({ chain: sent.params.chain, ...(result as object) }) as T);
+  }
+
+  /**
+   * Send a method defined by a registered profile (e.g. xrpl_signTransaction, eth_sendTransaction).
+   * Needs a user gesture on the window carrier, and does no awaiting before the window opens.
+   */
+  request<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    let request: Prepared;
+    try {
+      request = this.prepare(method, params);
+    } catch (e) {
+      return Promise.reject(e);
+    }
+    return this.send([request]).then(({ result }) => result as T);
+  }
+
+  /** Validate a request before a wallet ever hears about it. */
+  private prepare(method: string, params: Record<string, unknown>): Prepared {
+    const profile = this.profiles.find((p) => p.methods.includes(method));
+    if (!profile) throw new ByowError("unsupported_method", `No profile registered for ${method}; this SDK will not return a result it cannot validate.`);
+    if (!isPlainObject(params)) throw new ByowError("bad_params", "params must be an object");
+    const own = ownCopy(profile.prepareParams ? profile.prepareParams(method, params) : params);
+    if (own.chain !== undefined) {
+      if (!isChainId(own.chain)) throw new ByowError("bad_params", "params.chain must be a CAIP-2 chain id");
+      if (chainFamily(own.chain) !== profile.family) throw new ByowError("bad_params", `${method} does not apply to ${own.chain}`);
+    }
+    profile.validateParams(method, own);
+    return { profile, method, params: own };
+  }
+
+  /** Synchronous up to and including carrier.call: that is where a popup opens, and it has to be inside the click. */
+  private async send(candidates: Prepared[]): Promise<{ result: unknown; sent: Prepared }> {
+    let sent = candidates[0]!;
+    const { result, info } = await this.carrier.call({
+      method: sent.method,
+      params: sent.params,
+      chains: candidates.flatMap((c) => (typeof c.params.chain === "string" ? [c.params.chain] : [])),
+      choose: (manifest) => {
+        sent = pick(candidates, manifest);
+        return { method: sent.method, params: sent.params };
+      },
+    });
+    const parsed = await sent.profile.parseResult(sent.method, result, sent.params);
+    this.lastInfo = info;
+    return { result: parsed, sent };
   }
 }

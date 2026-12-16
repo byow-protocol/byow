@@ -19,6 +19,8 @@ export interface MailboxOptions {
   ttlMs?: number;
   /** Refuse new channels beyond this many. Default 10,000. */
   maxChannels?: number;
+  /** Refuse new boxes once this many characters are held. Anyone can store a box, so a count alone bounds nothing. Default 64 Mi. */
+  maxChars?: number;
   /** Longest a collector may wait for an answer in one call. Default 25 seconds. */
   maxWaitMs?: number;
   /** Injected for tests. */
@@ -57,15 +59,21 @@ export interface Mailbox {
 export function createMailbox(o: MailboxOptions = {}): Mailbox {
   const ttl = o.ttlMs ?? 10 * 60_000;
   const maxChannels = o.maxChannels ?? 10_000;
+  const maxChars = o.maxChars ?? 64 * 1024 * 1024;
   const maxWait = o.maxWaitMs ?? 25_000;
   const now = o.now ?? Date.now;
   const channels = new Map<string, Channel>();
+  let held = 0;
+  const drop = (id: string, ch: Channel) => {
+    channels.delete(id);
+    held -= ch.request.length + (ch.response?.length ?? 0);
+  };
 
   const sweep = () => {
     const t = now();
     for (const [id, ch] of channels) {
       if (ch.expires <= t) {
-        channels.delete(id);
+        drop(id, ch);
         ch.waiters.splice(0).forEach((w) => w());
       }
     }
@@ -73,7 +81,7 @@ export function createMailbox(o: MailboxOptions = {}): Mailbox {
   const live = (id: string): Channel | undefined => {
     const ch = channels.get(id);
     if (ch && ch.expires <= now()) {
-      channels.delete(id);
+      drop(id, ch);
       return undefined;
     }
     return ch;
@@ -107,8 +115,9 @@ export function createMailbox(o: MailboxOptions = {}): Mailbox {
         if (!box) return { status: 400 };
         sweep();
         if (channels.has(id)) return { status: 409 };
-        if (channels.size >= maxChannels) return { status: 503 };
+        if (channels.size >= maxChannels || held + box.length > maxChars) return { status: 503 };
         channels.set(id, { request: box, expires: now() + ttl, waiters: [] });
+        held += box.length;
         return { status: 201 };
       }
 
@@ -118,7 +127,10 @@ export function createMailbox(o: MailboxOptions = {}): Mailbox {
         const box = readBox(req.body);
         if (!box) return { status: 400 };
         if (ch.response !== undefined) return { status: 409 }; // one answer per link
+        if (held + box.length > maxChars) sweep();
+        if (held + box.length > maxChars) return { status: 503 };
         ch.response = box;
+        held += box.length;
         ch.waiters.splice(0).forEach((w) => w());
         return { status: 204 };
       }
@@ -156,7 +168,12 @@ const CORS = {
 export function nodeMailbox(mailbox: Mailbox = createMailbox(), base = "/byow"): (req: IncomingMessage, res: ServerResponse) => boolean {
   const prefix = base.replace(/\/$/, "");
   return (req, res) => {
-    const url = new URL(req.url ?? "/", "http://mailbox.invalid");
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://mailbox.invalid");
+    } catch {
+      return false; // "GET //" is not a URL. Not ours, and not a reason to throw out of the site's own handler.
+    }
     if (url.pathname !== prefix && !url.pathname.startsWith(prefix + "/")) return false;
     const send = (r: MailboxResponse) => {
       res.writeHead(r.status, { ...CORS, ...(r.body ? { "content-type": "application/json" } : {}) });

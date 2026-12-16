@@ -10,8 +10,9 @@
 // `xrplVerified`); signature, canonical form and the transaction ID are all checked through it.
 import { deriveAddress, hashes, verifyKeypairSignature } from "xrpl";
 import { ByowError, type Profile } from "../protocol.js";
+import { checkAge, expectedOrigin, ownOrigins } from "../signin.js";
 import { assertCodec, defaultCodec, type Codec, type CodecChoice } from "./codec.js";
-import { SIGN_IN_MEMO_TYPE_HEX, WALLET_FILLS, XRPL_CONNECT, XRPL_SIGN, xrpl, type ConnectResult, type SignResult } from "./profile.js";
+import { CHALLENGE_RE, SIGN_IN_MEMO_TYPE_HEX, WALLET_FILLS, XRPL_CONNECT, XRPL_SIGN, xrpl, type ConnectResult, type SignResult } from "./profile.js";
 import { signedTxId } from "./sha512.js";
 
 export { defaultCodec, type Codec, type CodecChoice } from "./codec.js";
@@ -74,9 +75,9 @@ export type SignInCheck =
       address: string;
       publicKey: string;
       /**
-       * True when the signing key is the account's own master key. That is not yet proof of control: a master
-       * key can be disabled, and an account may sign with a regular key instead (then this is false). A site
-       * guarding anything of value finishes the check on the ledger with `keyMayActFor`.
+       * True when the signing key is the account's own master key, which is always so unless you set `allowOtherKeys`. A
+       * master key can be disabled: a site guarding anything of value finishes the check on the ledger with
+       * `keyMayActForAccount`.
        */
       masterKey: boolean;
       /** When the wallet says it signed, unix seconds. */
@@ -98,18 +99,28 @@ export interface SignInExpectation {
   now?: number;
   /** How old a proof may be. Default 600 seconds. */
   maxAgeSeconds?: number;
+  /**
+   * Accept a proof signed by a key that is not the account's own, so that an account that signs with its regular key can
+   * sign in. Set it ONLY if you then ask the ledger, with `keyMayActForAccount`, whether that key may act for that account.
+   * Without the lookup anyone can sign in as anyone: a stranger's key signs a proof that names your user's address, and
+   * that signature is perfectly valid. Default false.
+   */
+  allowOtherKeys?: boolean;
   /** The definitions to decode with. Default xrpl.js's. The sign-in transaction is plain enough that it is the same under Xahau's. */
   codec?: Codec;
 }
 
 /**
- * Is this a sign-in proof for THIS site and THIS nonce? It must be exactly the transaction that can never
- * apply (an empty AccountSet with Sequence 0, Fee "0" and LastLedgerSequence 1), carry the statement, and
- * verify against the key it names.
+ * Is this a sign-in proof for THIS site and THIS nonce, by the account it names? It must be exactly the transaction that
+ * can never apply (an empty AccountSet with Sequence 0, Fee "0" and LastLedgerSequence 1), carry the statement, verify
+ * against the key it names, and that key must be the account's own. An `ok` is a proven address. (An account that signs
+ * with a regular key needs the ledger to vouch for it: see `allowOtherKeys`.)
  */
 export function verifySignIn(proof: string, want: SignInExpectation): SignInCheck {
   const no = (reason: string): SignInCheck => ({ ok: false, reason });
   const codec = want.codec === undefined ? defaultCodec : assertCodec(want.codec);
+  // A server whose nonce has gone missing (expired, never stored) must not end up comparing undefined with undefined.
+  if (typeof want.challenge !== "string" || !CHALLENGE_RE.test(want.challenge)) return no("there is no valid challenge to check it against");
   const tx = decodeCanonical(proof, codec);
   if (typeof tx === "string") return no(`proof ${tx}`);
 
@@ -133,29 +144,38 @@ export function verifySignIn(proof: string, want: SignInExpectation): SignInChec
     return no("statement does not parse");
   }
   if (typeof s !== "object" || s === null || Array.isArray(s)) return no("statement is not an object");
-  const origins: readonly string[] = typeof want.origin === "string" ? [want.origin] : want.origin;
-  if (typeof s.origin !== "string" || !origins.includes(s.origin)) return no("signed for a different origin");
+  if (typeof s.origin !== "string" || !ownOrigins(want.origin).includes(s.origin)) return no("signed for a different origin");
   if (s.chain !== want.chain) return no("signed for a different chain");
   if (s.challenge !== want.challenge) return no("signed for a different challenge");
   const iat = s.iat;
   if (typeof iat !== "number" || !Number.isSafeInteger(iat)) return no("statement has no time");
-  const nowS = Math.floor((want.now ?? Date.now()) / 1000);
-  if (iat > nowS + 120) return no("signed in the future");
-  if (nowS - iat > (want.maxAgeSeconds ?? 600)) return no("proof is too old");
+  const age = checkAge(iat, want);
+  if (age) return no(age);
 
   try {
     if (!signatureVerifies(tx, codec)) return no("signature does not verify");
-    return { ok: true, address: tx.Account, publicKey: tx.SigningPubKey.toUpperCase(), masterKey: deriveAddress(tx.SigningPubKey) === tx.Account, iat };
+    const masterKey = deriveAddress(tx.SigningPubKey) === tx.Account;
+    if (!masterKey && want.allowOtherKeys !== true) {
+      return no("signed by a key that is not this account's own (if it is its regular key, the ledger has to say so: set allowOtherKeys and check keyMayActForAccount)");
+    }
+    return { ok: true, address: tx.Account, publicKey: tx.SigningPubKey.toUpperCase(), masterKey, iat };
   } catch {
     return no("signature check failed");
   }
+}
+
+/** The parts of a ledger AccountRoot (`account_info` → `account_data`) that say which keys may act for it. */
+export interface AccountRoot {
+  Account: string;
+  Flags?: number;
+  RegularKey?: string;
 }
 
 /**
  * The ledger half of a sign-in check: may this key act for this account right now? Pass the account's
  * AccountRoot (`account_info` → `account_data`) from a validated ledger.
  */
-export function keyMayActFor(accountRoot: { Account: string; Flags?: number; RegularKey?: string }, publicKey: string): boolean {
+export function keyMayActFor(accountRoot: AccountRoot, publicKey: string): boolean {
   let signer: string;
   try {
     signer = deriveAddress(publicKey);
@@ -173,7 +193,7 @@ export function keyMayActFor(accountRoot: { Account: string; Flags?: number; Reg
  * master, so only its master key can speak for it: a brand-new wallet signs in before it is funded. Never pass
  * `null` because a lookup failed or timed out; that is not an answer.
  */
-export function keyMayActForAccount(address: string, publicKey: string, accountRoot: { Account: string; Flags?: number; RegularKey?: string } | null): boolean {
+export function keyMayActForAccount(address: string, publicKey: string, accountRoot: AccountRoot | null): boolean {
   if (accountRoot === null) {
     try {
       return deriveAddress(publicKey) === address;
@@ -197,7 +217,9 @@ const flagBits = (v: unknown): number => ((Number(v ?? 0) >>> 0) & ~TF_FULLY_CAN
  * Whether the signing key may act for the account is the ledger's call: a transaction signed with the wrong
  * key simply fails there.
  */
-export function checkSignedTx(requested: Tx, txBlob: string, opts: { account?: string; codec?: Codec } = {}): TxCheck {
+export function checkSignedTx(asked: Tx, txBlob: string, opts: { account?: string; codec?: Codec } = {}): TxCheck {
+  // A field left undefined was never sent: JSON has no undefined, so the wallet saw a request without it.
+  const requested: Tx = Object.fromEntries(Object.entries(asked).filter(([, v]) => v !== undefined));
   const codec = opts.codec === undefined ? defaultCodec : assertCodec(opts.codec);
   const no = (reason: string): TxCheck => ({ ok: false, reason: reason + typeHint(requested, codec) });
   const tx = decodeCanonical(txBlob, codec);
@@ -244,6 +266,8 @@ export interface PaymentExpectation {
   amount: string | { currency: string; issuer: string; value: string };
   destinationTag?: number;
   sourceTag?: number;
+  /** 32 bytes of hex: the other way to bind a payment to an invoice (SPEC 14). */
+  invoiceId?: string;
   maxFeeDrops?: bigint;
   /** The definitions to decode with. Default xrpl.js's, which read every Payment, Xahau's included. */
   codec?: Codec;
@@ -272,6 +296,7 @@ export function checkSignedPayment(txBlob: string, want: PaymentExpectation): Tx
   if (tx.Destination !== want.destination) return no("wrong Destination");
   if (want.destinationTag !== undefined && tx.DestinationTag !== want.destinationTag) return no("wrong DestinationTag");
   if (want.sourceTag !== undefined && tx.SourceTag !== want.sourceTag) return no("wrong SourceTag");
+  if (want.invoiceId !== undefined && (typeof tx.InvoiceID !== "string" || tx.InvoiceID.toUpperCase() !== want.invoiceId.toUpperCase())) return no("wrong InvoiceID");
   for (const k of ["Paths", "SendMax", "DeliverMin"]) if (k in tx) return no(`${k} is present (partial or cross-currency payment)`);
   if (flagBits(tx.Flags) & 0x00020000) return no("tfPartialPayment is set");
   const amt = tx.Amount;
@@ -294,17 +319,35 @@ export function checkSignedPayment(txBlob: string, want: PaymentExpectation): Tx
 // ---------------------------------------------------------------------------------------------
 // The checking profile: the XRPL profile, plus these checks run on every answer in the page.
 
+export interface XrplVerifiedOptions {
+  /** The origin(s) a proof must name. Default: this page's. A server has to say. */
+  origin?: string | readonly string[];
+  /** How old a proof may be. Default 600 seconds. */
+  maxAgeSeconds?: number;
+  /**
+   * How Xahau's own transaction types are read (ClaimReward, SetHook, URITokenMint, ...): a codec built with Xahau's
+   * definitions, or a function that returns one for a chain id (undefined means xrpl.js's). A site that signs only
+   * Payments on Xahau needs none.
+   */
+  codec?: CodecChoice;
+  /**
+   * Ask a validated ledger who may act for an account: resolve its AccountRoot (`account_info` → `account_data`), or null when
+   * the ledger answered that it does not exist (`actNotFound`). Throw when the lookup failed: that is not an answer. With it, an
+   * account that signs with its regular key can sign in, and a disabled master key cannot. Without it, only an account's own
+   * key is accepted, and nobody asks whether it has been disabled.
+   */
+  accountRoot?: (address: string, chain: string) => Promise<AccountRoot | null> | AccountRoot | null;
+}
+
 /**
  * Register this instead of `xrpl` and the SDK verifies each answer before your code sees it: a signed
  * transaction must be the one that was asked for, and a sign-in proof must be for this origin and this nonce.
  * `origin` is the origin proofs must name: this page's, unless requests travel through a mailbox on another host.
  * A server that grants a session still verifies the proof itself; a page's word is not evidence to a server.
  *
- * `codec` is how Xahau's own transaction types are read (ClaimReward, SetHook, URITokenMint, ...): a codec built with
- * Xahau's definitions, or a function that returns one for a chain id (undefined means xrpl.js's). A site that signs
- * only Payments on Xahau needs none.
+ * On a server, pass it to `verifyAccount`, with `accountRoot` where the account matters.
  */
-export function xrplVerified(opts: { origin?: string | readonly string[]; maxAgeSeconds?: number; codec?: CodecChoice } = {}): Profile {
+export function xrplVerified(opts: XrplVerifiedOptions = {}): Profile {
   const fail = (why: string): never => {
     throw new ByowError("invalid_response", `wallet answer failed verification: ${why}`);
   };
@@ -315,6 +358,7 @@ export function xrplVerified(opts: { origin?: string | readonly string[]; maxAge
   };
   return {
     ...xrpl,
+    verifies: true,
     parseResult(method, result, params) {
       if (method === XRPL_CONNECT) {
         const r = xrpl.parseResult(method, result, params) as ConnectResult;
@@ -322,15 +366,19 @@ export function xrplVerified(opts: { origin?: string | readonly string[]; maxAge
         if (params.challenge === undefined || r.proof === undefined) return { address: r.address, publicKey: r.publicKey };
         const codec = codecFor(String(params.chain));
         const check = verifySignIn(r.proof, {
-          origin: opts.origin ?? location.origin,
+          origin: expectedOrigin(opts.origin),
           chain: String(params.chain),
           challenge: String(params.challenge),
+          ...(opts.accountRoot ? { allowOtherKeys: true } : {}), // the ledger is asked just below
           ...(opts.maxAgeSeconds === undefined ? {} : { maxAgeSeconds: opts.maxAgeSeconds }),
           ...(codec === undefined ? {} : { codec }),
         });
         if (!check.ok) return fail(check.reason);
         if (check.address !== r.address || check.publicKey !== r.publicKey) return fail("the proof is for a different account than the one returned");
-        return r;
+        if (!opts.accountRoot) return r;
+        return Promise.resolve(opts.accountRoot(check.address, String(params.chain))).then((root) =>
+          keyMayActForAccount(check.address, check.publicKey, root) ? r : fail("the ledger does not let this key act for this account"),
+        );
       }
       if (method === XRPL_SIGN) {
         const r = xrpl.parseResult(method, result, params) as SignResult;

@@ -2,7 +2,7 @@
 // The core is driven with an injected clock; one test runs nodeMailbox over a real server on port 0.
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { MAX_BOX_CHARS, newChannelId, newKey, seal } from "../src/link.js";
 import { createMailbox, nodeMailbox, type MailboxOptions } from "../src/mailbox.js";
@@ -288,6 +288,29 @@ describe("refusals", () => {
     expect((await put("C".repeat(22))).status).toBe(201);
     expect(mb.size()).toBe(2);
   });
+
+  it("bounds what it holds in memory, not only how many: requests and answers count, and expiry gives it back", async () => {
+    const { put, post, getRes, clock } = setup({ maxChars: 1000, ttlMs: 1000 });
+    const box = (n: number) => body("A".repeat(n));
+    const id = (c: string) => c.repeat(22);
+    expect((await put(id("A"), box(400))).status).toBe(201);
+    expect((await put(id("B"), box(400))).status).toBe(201);
+    expect((await put(id("C"), box(400))).status).toBe(503); // 1200 would be too many
+    expect((await post(id("A"), box(300))).status).toBe(503); // an answer cannot get round it either
+    expect((await post(id("A"), box(200))).status).toBe(204); // exactly full
+    expect((await put(id("C"), box(1))).status).toBe(503);
+    expect((await getRes(id("A"))).status).toBe(200);
+    clock.t += 1001;
+    expect((await put(id("C"), box(1000))).status).toBe(201); // everything expired, so there is room again
+  });
+
+  it("the default limit is far below what its 10,000 channels could hold", async () => {
+    const { mb } = setup();
+    const full = body("A".repeat(MAX_BOX_CHARS));
+    let stored = 0;
+    for (let i = 0; i < 300; i++) if ((await mb.handle({ method: "PUT", path: `/${String(i).padStart(22, "0")}/request`, body: full })).status === 201) stored++;
+    expect(stored).toBe((64 * 1024 * 1024) / MAX_BOX_CHARS);
+  });
 });
 
 describe("nodeMailbox over a real http server", () => {
@@ -378,6 +401,20 @@ describe("nodeMailbox over a real http server", () => {
     // And one inside the base is.
     expect((await fetch(`${url}/byow/${ID}/request`)).status).toBe(404);
     expect(handled.at(-1)).toBe(true);
+  });
+
+  it("SECURITY: a request line that is not a URL is handed back, not thrown into the site's server", async () => {
+    const { url, handled } = await serve();
+    const { hostname, port } = new URL(url);
+    const raw = (line: string) =>
+      new Promise<string>((resolve) => {
+        let got = "";
+        const c = connect(Number(port), hostname, () => c.write(`${line}\r\nhost: x\r\nconnection: close\r\n\r\n`));
+        c.on("data", (d) => (got += d)).on("close", () => resolve(got));
+      });
+    for (const target of ["//", "///", "http://", "//:99999/byow"]) expect(await raw(`GET ${target} HTTP/1.1`), target).toMatch(/^HTTP\/1\.1 418/);
+    expect(handled.every((h) => h === false)).toBe(true);
+    expect((await fetch(`${url}/byow/${ID}/request`)).status).toBe(404); // still serving
   });
 
   it("honours a base given with a trailing slash, and a nested base", async () => {

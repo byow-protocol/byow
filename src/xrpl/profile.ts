@@ -8,6 +8,7 @@
 // policy (describeTx below is the reference kit's), never a rule of this profile.
 
 import { ByowError, isPlainObject, type Manifest, type Profile } from "../protocol.js";
+import type { Row } from "../wallet/review.js";
 
 export const XRPL_FAMILY = "xrpl";
 export const XRPL_CHAINS: Record<string, string> = {
@@ -126,15 +127,25 @@ export async function isValidClassicAddress(addr: string): Promise<boolean> {
   return bytes[21] === d2[0] && bytes[22] === d2[1] && bytes[23] === d2[2] && bytes[24] === d2[3];
 }
 
-/** Every address a transaction names, for checksum validation before the user is shown anything. */
+/**
+ * Every address a transaction names, for checksum validation before the user is shown anything: the fields that must
+ * hold one whatever they look like, and anything else, at any depth, that has an address's shape (RegularKey, Owner, a
+ * SendMax issuer, a signer entry...). Free text in a transaction is hex, so nothing else has that shape.
+ */
 export function txAddresses(tx: Record<string, unknown>): string[] {
-  const out: string[] = [];
-  for (const k of ["Account", "Destination"]) if (typeof tx[k] === "string") out.push(tx[k] as string);
+  const out = new Set<string>();
+  for (const k of ["Account", "Destination"]) if (typeof tx[k] === "string") out.add(tx[k] as string);
   for (const k of ["Amount", "LimitAmount"]) {
     const a = tx[k];
-    if (isPlainObject(a) && typeof a.issuer === "string") out.push(a.issuer);
+    if (isPlainObject(a) && typeof a.issuer === "string") out.add(a.issuer);
   }
-  return out;
+  const walk = (v: unknown): void => {
+    if (typeof v === "string") ADDRESS_RE.test(v) && out.add(v);
+    else if (Array.isArray(v)) v.forEach(walk);
+    else if (isPlainObject(v)) Object.values(v).forEach(walk);
+  };
+  walk(tx);
+  return [...out];
 }
 
 export type IssuedAmount = { currency: string; issuer: string; value: string };
@@ -223,11 +234,7 @@ export function validateSignParams(params: unknown): SignParams {
 // ---------------------------------------------------------------------------------------------
 // The reference kit's signing policy: "render it or refuse it". A wallet's own choice, not a protocol rule.
 
-export interface Row {
-  label: string;
-  value: string;
-  warn?: string;
-}
+export type { Row } from "../wallet/review.js";
 
 /** The transaction types describeTx renders. A wallet with its own renderer declares its own list. */
 export const DEFAULT_TRANSACTIONS: readonly string[] = ["Payment", "TrustSet"];
@@ -396,6 +403,7 @@ export function parseSignResult(result: unknown): SignResult {
 export const xrpl: Profile = {
   family: XRPL_FAMILY,
   methods: [XRPL_CONNECT, XRPL_SIGN],
+  connect: XRPL_CONNECT,
 
   validateParams(method: string, params: Record<string, unknown>): void {
     if (method === XRPL_CONNECT) validateConnectParams(params);

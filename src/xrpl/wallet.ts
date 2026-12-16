@@ -7,7 +7,9 @@
 // a few numbers, those are bounds-checked, and nothing it returns is passed on to the site as fact.
 
 import { ByowError } from "../protocol.js";
-import type { Handler, OriginProof } from "../wallet/core.js";
+import type { HandlerSet } from "../wallet/combine.js";
+import { assertWanted, type Handler } from "../wallet/core.js";
+import type { Asking, SignView } from "../wallet/review.js";
 import {
   DEFAULT_TRANSACTIONS,
   XRPL_CONNECT,
@@ -55,13 +57,9 @@ export interface XrplNetwork {
   submit?(chain: string, txBlob: string): Promise<{ accepted: boolean; engineResult?: string }>;
 }
 
-/** Who is asking, as the review screen must show it. Display `origin` verbatim and large; when null, say the site is unknown. */
-export interface Asking {
-  origin: string | null;
-  /** "delivery" means the origin is only where the answer is sent (a link), not a page the browser vouched for. Say so. */
-  originProof: OriginProof;
-}
+export type { Asking } from "../wallet/review.js";
 
+/** The review screen, as this family calls it. A `Review` written for every chain (byow-protocol/wallet) fits here as it is. */
 export interface XrplReview {
   /** Show who is asking and which address will be shared. Resolve true on approve. */
   connect(v: Asking & { chain: string; address: string; challenge?: string }): Promise<boolean>;
@@ -70,7 +68,7 @@ export interface XrplReview {
    * `askedAccount` is the account the site wants signed for. If it differs from `address` the request will be
    * refused (`wrong_account`) after approval, so the screen SHOULD say so now rather than let the user approve something that fails.
    */
-  sign(v: Asking & { chain: string; address: string; askedAccount?: string; rows: Row[]; fee: string; submit: boolean }): Promise<boolean>;
+  sign(v: SignView & { fee: string; submit: boolean }): Promise<boolean>;
 }
 
 export interface XrplWalletOptions {
@@ -95,7 +93,7 @@ export interface XrplWalletOptions {
 const UINT32_MAX = 4294967295;
 
 /** The XRPL half of a wallet. Spread it into createWalletServer or createWalletCore: `{ info, ...xrplHandlers(o) }`. */
-export function xrplHandlers(o: XrplWalletOptions): { handlers: Record<string, Handler>; transactions: Record<string, "*" | string[]> } {
+export function xrplHandlers(o: XrplWalletOptions): HandlerSet {
   const maxFee = o.maxFeeDrops ?? 100_000n;
   const maxWindow = o.maxLedgerWindow ?? 1000;
   const now = o.now ?? Date.now;
@@ -110,6 +108,7 @@ export function xrplHandlers(o: XrplWalletOptions): { handlers: Record<string, H
     if (p.challenge !== undefined && ctx.origin === null) throw new ByowError("bad_params", "A sign-in proof needs an origin to be bound to, and this request has none.");
     const { address, publicKey } = await o.signer.getAccount();
     if (!(await o.review.connect({ origin: ctx.origin, originProof: ctx.originProof, chain: p.chain, address, ...(p.challenge === undefined ? {} : { challenge: p.challenge }) }))) throw declined();
+    assertWanted(ctx, now);
     if (p.challenge === undefined) return { address, publicKey };
     // The wallet writes the origin it saw into the proof. The site never supplies it, so a proof cannot be
     // harvested by one site for use at another.
@@ -165,6 +164,7 @@ export function xrplHandlers(o: XrplWalletOptions): { handlers: Record<string, H
 
     const willSubmit = p.submit && !!o.network.submit;
     const approved = await o.review.sign({
+      what: "transaction",
       origin: ctx.origin,
       originProof: ctx.originProof,
       chain: p.chain,
@@ -175,6 +175,7 @@ export function xrplHandlers(o: XrplWalletOptions): { handlers: Record<string, H
       submit: willSubmit,
     });
     if (!approved) throw declined();
+    assertWanted(ctx, now);
     if (p.account && p.account !== acct.address) throw new ByowError("wrong_account", "The wallet's account is not the one the site asked for.");
 
     const signed = await o.signer.signTx(full);

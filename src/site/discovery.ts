@@ -109,9 +109,12 @@ export function rememberedWallets(storage: Pick<Storage, "getItem" | "setItem"> 
   };
   return {
     list: () => read().sort((a, b) => b.lastUsed - a.lastUsed),
-    /** `icon` is the manifest's, if it sent one. A wallet that stops sending one loses the stored one. */
+    /**
+     * `url` is what the user typed: a URL, or a bare domain, exactly as connecting takes it. `icon` is the manifest's,
+     * if it sent one. A wallet that stops sending one loses the stored one.
+     */
     remember(url: string, name: string, icon?: string) {
-      const u = parseWalletUrl(url);
+      const u = resolveWallet(url);
       const rest = read().filter((w) => w.url !== u.href);
       const ok = validIcon(icon);
       write([{ url: u.href, origin: u.origin, name: safeText(name, 64), ...(ok ? { icon: ok } : {}), lastUsed: Date.now() }, ...rest]);
@@ -119,7 +122,7 @@ export function rememberedWallets(storage: Pick<Storage, "getItem" | "setItem"> 
     forget(url: string) {
       let href = url;
       try {
-        href = parseWalletUrl(url).href; // same normalisation remember() used, so "https://a.example" matches "https://a.example/"
+        href = resolveWallet(url).href; // same normalisation remember() used, so "https://a.example" matches "https://a.example/"
       } catch {
         /* compare as given */
       }

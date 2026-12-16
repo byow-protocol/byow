@@ -10,6 +10,7 @@ import {
   isValidClassicAddress,
   parseConnectResult,
   signInTransaction,
+  txAddresses,
   validateConnectParams,
   validateSignParams,
   xrpl,
@@ -305,6 +306,21 @@ describe("review findings: profile regressions", () => {
     expect(await isValidClassicAddress(A.slice(0, -1) + (A.endsWith("e") ? "d" : "e"))).toBe(false);
     expect(await isValidClassicAddress("r" + "1".repeat(25))).toBe(false);
     expect(await isValidClassicAddress("0xdeadbeef")).toBe(false);
+  });
+
+  it("finds every address a transaction names, at any depth, so a wallet that renders more types checks them too", () => {
+    const tx = {
+      TransactionType: "Anything",
+      Account: A,
+      RegularKey: B,
+      SendMax: { currency: "USD", issuer: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", value: "1" },
+      SignerEntries: [{ SignerEntry: { Account: "rG31cLyErnqeVj2eomEjBZtq7PYaupGYzL", SignerWeight: 1 } }],
+      Memos: [{ Memo: { MemoData: hex("rNotAnAddressButHexAnyway") } }],
+      URI: hex("https://r.example"),
+      Destination: "not-even-close", // must hold an address, so it is returned to be refused
+    };
+    expect(txAddresses(tx).sort()).toEqual([A, B, "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "rG31cLyErnqeVj2eomEjBZtq7PYaupGYzL", "not-even-close"].sort());
+    expect(txAddresses(pay({ Account: A }))).toEqual([A]); // each once
   });
 
   it("flags XRP in any case and hex that decodes to XRP", () => {

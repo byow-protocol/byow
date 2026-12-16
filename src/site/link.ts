@@ -38,6 +38,8 @@ export interface MailboxCarrierOptions {
   returnUrl?: string;
   /** How long the request may be answered. Default 10 minutes. */
   timeoutMs?: number;
+  /** Pause before asking the mailbox again after an error. Default 1000 ms. */
+  retryMs?: number;
   fetch?: typeof fetch;
   signal?: AbortSignal;
 }
@@ -56,20 +58,31 @@ export function mailboxCarrier(o: MailboxCarrierOptions): Carrier {
       const deadline = Date.now() + timeoutMs;
 
       const box = await seal(key, "request", rpcRequest(id, spec.method, spec.params));
-      const put = await doFetch(`${channel}/request`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ box }), ...abort });
+      const put = await doFetch(`${channel}/request`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ box }), ...abort }).catch((e: unknown) => {
+        throw o.signal?.aborted ? e : new ByowError("internal", "The mailbox could not be reached.");
+      });
       if (!put.ok) throw new ByowError("internal", `The mailbox did not take the request (${put.status}).`);
       o.onLink(formatRequestLink({ mailbox: channel, key, ...(o.returnUrl ? { returnUrl: o.returnUrl } : {}), expires: Math.floor(deadline / 1000) }, o.via));
 
       while (Date.now() < deadline) {
         const wait = Math.max(1, Math.min(25, Math.ceil((deadline - Date.now()) / 1000)));
-        const r = await doFetch(`${channel}/response?wait=${wait}`, abort);
+        // The wallet may already have signed, so a dropped connection is not the end: keep asking until the request expires.
+        const r = await doFetch(`${channel}/response?wait=${wait}`, abort).catch((e: unknown) => {
+          if (o.signal?.aborted) throw e;
+          return null;
+        });
+        if (r === null) {
+          await new Promise((res) => setTimeout(res, Math.min(o.retryMs ?? 1000, Math.max(0, deadline - Date.now()))));
+          continue;
+        }
         if (r.status === 200) {
-          const answer = await open(key, "response", ((await r.json()) as { box?: unknown })?.box);
+          const body = (await r.json().catch(() => null)) as { box?: unknown } | null;
+          const answer = await open(key, "response", body?.box);
           if (answer === undefined) throw new ByowError("invalid_response", "The answer in the mailbox could not be opened with this request's key.");
           return { result: resultOf(answer, id), info: LINK_INFO };
         }
         if (r.status === 404) break; // the mailbox dropped the channel
-        if (r.status !== 204) await new Promise((res) => setTimeout(res, 1000)); // a mailbox that cannot hold a call open
+        if (r.status !== 204) await new Promise((res) => setTimeout(res, o.retryMs ?? 1000)); // a mailbox that cannot hold a call open
       }
       throw new ByowError("timeout", "No wallet answered the link in time.");
     },
@@ -122,7 +135,8 @@ export function returnCarrier(o: ReturnCarrierOptions): Carrier {
           // still verified by signature like any other answer.
           const answer = (ev.data as { message?: unknown } | null)?.message;
           const msg = parseMessage(answer);
-          if (msg.kind !== "response" || msg.id !== id) return;
+          // An answer to this request that is not a valid message is still this wallet's answer: say so now, not at the timeout.
+          if ((msg.kind !== "response" && msg.kind !== "malformed") || msg.id !== id) return;
           finish(() => {
             try {
               resolve({ result: resultOf(answer, id), info: LINK_INFO });
