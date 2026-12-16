@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { main, type IO } from "../../check/run.js";
-import { buildCheck, buildExamples, freePort, killServers, listen, root, spawnServer, staticPage } from "./harness.js";
+import { buildCheck, buildExamples, bundlePage, freePort, killServers, listen, root, spawnServer, staticPage } from "./harness.js";
 
 let toy = "";
 let naive = "";
@@ -69,7 +69,7 @@ describe("byow-check", () => {
       expect(json).not.toBeNull();
       const all = [...json!.preflight.results, ...json!.runs.flatMap((r) => r.results)];
       expect(all.filter((r) => r.status !== "pass").map((r) => `${r.id}:${r.status}`)).toEqual([]);
-      expect(json!.runs[0]!.results).toHaveLength(22);
+      expect(json!.runs[0]!.results).toHaveLength(23);
       // One wallet, four kinds of chain: the rules about connecting and signing were asked of each.
       expect(json!.runs[0]!.results.find((r) => r.id === "L2.approve-connect")!.detail).toContain("(xrpl_connect, eip155_connect, stellar_connect, bip122_connect)");
       expect(json!.runs[0]!.results.find((r) => r.id === "L1.no-auto-sign")!.detail).toContain("eth_signTypedData_v4");
@@ -82,7 +82,7 @@ describe("byow-check", () => {
     expect(json!.runs.map((r) => r.engine)).toEqual(["chromium", "webkit", "firefox"]);
     expect(code).toBe(0);
     const text = await exec([path.join(root, "check/cli.mjs"), toy, "--approve", "#approve", "--reject", "#reject", "--browser", "all", "--no-color"]);
-    expect(text.stdout).toMatch(/Per engine\n {2}✓ chromium {2}22 passed\n {2}✓ webkit {4}22 passed\n {2}✓ firefox {3}22 passed\n/);
+    expect(text.stdout).toMatch(/Per engine\n {2}✓ chromium {2}23 passed\n {2}✓ webkit {4}23 passed\n {2}✓ firefox {3}23 passed\n/);
   });
 
   it("fails a naive wallet on the checks that protect users", async () => {
@@ -96,6 +96,16 @@ describe("byow-check", () => {
     for (const id of mustFail) expect(failed, id).toContain(id);
     // One run names everything there is to fix, not just the first chain it went wrong on.
     expect(byId(json!, "L1.no-auto-sign")!.detail).toBe("xrpl_signTransaction: signed without anyone approving; personal_sign: signed without anyone approving");
+    expect(code).toBe(1);
+  });
+
+  it("fails a wallet that connects well and then signs nonsense, and names every method that does", async () => {
+    const script = await bundlePage("nonsense-wallet.ts");
+    const page = await staticPage(`<!doctype html><title>Nonsense</title><button id="approve" hidden>Approve</button><button id="reject" hidden>Reject</button><script>${script.replaceAll("</script", "<\\/script")}</script>`);
+    closers.push(page.close);
+    const { code, json } = await run(`http://localhost:${page.port}/`, ["--approve", "#approve", "--reject", "#reject"]);
+    expect(json!.runs[0]!.results.filter((r) => r.status === "fail").map((r) => r.id)).toEqual(["L2.approve-sign"]);
+    expect(byId(json!, "L2.approve-sign")!.detail).toMatch(/^personal_sign: .*; eth_signTypedData_v4: got internal after it was approved; eth_sendTransaction: .*the wallet changed value/);
     expect(code).toBe(1);
   });
 

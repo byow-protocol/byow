@@ -15,7 +15,8 @@ npx byow-check@next wallet.example --manual                     # level 2 with a
 It checks, in this order, with no browser: the URL is one a site may open, the page loads, and it does not send
 `Cross-Origin-Opener-Policy: same-origin` (which cuts the window a site talks through). Then it opens the
 wallet and runs level 0 (handshake and messages), level 1 (safety before any UI) and, if you ask, level 2
-(rejecting, and approving to get a sign-in proof that verifies). A rule about connecting or signing is asked once for
+(rejecting, approving to get a sign-in proof that verifies, and approving a signature for every method that signs, judged
+the way a site would). Nothing that level 2 has approved can do anything on any chain. A rule about connecting or signing is asked once for
 every method the wallet offers, and one run reports all that fail. Every rule has a stable id such as
 `L1.origin-lock`. For a failure it says what it saw, why that matters, what to change, and links to the section
 of [SPEC.md](https://github.com/byow-protocol/byow/blob/main/SPEC.md) that says so.

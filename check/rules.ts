@@ -228,8 +228,8 @@ export const RULES: readonly Rule[] = [
     id: "L1.sign-in-text-refused",
     group: "L1",
     label: "A sign-in to another site is not signed",
-    why: "A sign-in on EVM chains, Stellar and Bitcoin is a signed message. A site that could have one signed for another site could log in there as the user.",
-    fix: "Refuse, before any UI, a message that signs the user in to any origin but the asking one: -32602 (bad_params). assertOwnSignIn does this.",
+    why: "A sign-in on EVM chains, Stellar and Bitcoin is a signed message. A site that could have one signed for another site could log in there as the user. On Bitcoin a signed message is itself a transaction, so a PSBT can be one.",
+    fix: "Refuse, before any UI, a message that signs the user in to any origin but the asking one, and a PSBT that spends a coin worth nothing: -32602 (bad_params). assertOwnSignIn does the first.",
     spec: "57-sign-in-as-text-built",
   },
 
@@ -247,6 +247,14 @@ export const RULES: readonly Rule[] = [
     label: "Approving gives a proof that verifies",
     why: "This is the whole of login: a site believes an address only if the proof verifies for its origin and nonce.",
     fix: "Return the address and its proof: the signed sign-in transaction on the XRP Ledger (SPEC 5.2), the signed sign-in text elsewhere (SPEC 5.7), written with the origin the wallet saw.",
+    spec: "5-chain-families-built",
+  },
+  {
+    id: "L2.approve-sign",
+    group: "L2",
+    label: "Approving a signature gives the right one",
+    why: "A site checks what comes back and refuses anything but what it asked for, so a wallet that signs wrongly cannot be used, whatever its screens say.",
+    fix: "Sign exactly what was sent, with the account that connected, and answer in the shape SPEC 5 gives for the method. After an internal, the wallet's own console says what failed (onError in the kit); its account may need some test money first.",
     spec: "5-chain-families-built",
   },
 ];

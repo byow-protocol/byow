@@ -122,7 +122,7 @@ async function runEngine(engine: Engine, o: Options, target: URL, io: IO, progre
         await session.close();
         session = undefined;
         clearProgress();
-        io.err("\n  Levels 0 and 1 are done. Level 2 needs you.\n  The wallet opens in a visible browser: first you reject a sign-in, then you approve one for each kind of chain the wallet has.\n  Press Enter to start. ");
+        io.err("\n  Levels 0 and 1 are done. Level 2 needs you.\n  The wallet opens in a visible browser: first you reject a sign-in, then you approve one for each kind of chain the wallet has, and then a signature for each way it signs. None of them can do anything.\n  Press Enter to start. ");
         await io.waitForEnter();
         session = await Session.start(engine, target, { headed: !io.headless, manual: !io.headless });
         if (session.browserName !== browser) browser = `${browser}; level 2 in ${session.browserName}`;

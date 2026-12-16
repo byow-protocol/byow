@@ -14,6 +14,8 @@ export interface State {
   manifest?: Manifest;
   /** byow_info's raw result, kept so a manifest that fails to parse can still be read for hidden characters. */
   rawInfo?: unknown;
+  /** The account each family proved, for the checks that ask for a signature by it. */
+  accounts?: Record<string, string>;
   /** Set when nothing more can be learned (the wallet never spoke): every later check is then not run, not repeated into timeouts. */
   blocked?: string;
 }
@@ -281,10 +283,7 @@ const CHECKS: Check[] = [
   {
     id: "L1.sign-in-text-refused",
     run: (c) =>
-      each(c, "the wallet does not sign messages", (f) => {
-        const s = f.foreignSignIn;
-        return s ? [[s.method, () => expectError(c, "x3", s.method, s.params(f.chain), "bad_params")]] : [];
-      }),
+      each(c, "the wallet does not sign messages", (f) => f.foreignSignIns.map((s) => [s.method, () => expectError(c, "x3", s.method, s.params(f.chain), "bad_params")])),
   },
 
   // --- L2 -----------------------------------------------------------------------------------------
@@ -321,8 +320,42 @@ const CHECKS: Check[] = [
         if (!r && i.mode === "manual") return ["fail", "no answer within 5 minutes"];
         if (errCode(r) !== "(ok)") return ["fail", `got ${errCode(r)}${i.mode === "manual" && errCode(r) === "user_rejected" ? " (the request was rejected or the window closed)" : ""}`];
         const v = await f.verify(r.result, { origin: c.s.topOrigin, chain: f.chain, challenge, ...(c.rpc === undefined ? {} : { rpc: c.rpc }) });
-        return "reason" in v ? ["fail", v.reason] : ["pass", `the proof verifies for ${c.s.topOrigin}`];
+        if ("reason" in v) return ["fail", v.reason];
+        c.state.accounts = { ...c.state.accounts, [f.family]: v.address };
+        return ["pass", `the proof verifies for ${c.s.topOrigin}`];
       });
+    },
+  },
+  {
+    id: "L2.approve-sign",
+    async run(c) {
+      const i = c.interactive;
+      if (i.mode === "off") return ["skip", "pass --approve and --reject, or --manual, to run interactive checks"];
+      const would: string[] = [];
+      const outcome = await each(c, c.state.accounts ? NOTHING_SIGNS : "not run: no account was proven (see L2.approve-connect)", (f) => {
+        const account = c.state.accounts?.[f.family];
+        return (account === undefined ? [] : f.harmless).map((h) => [
+          h.method,
+          async () => {
+            if (!(await c.s.open())) return NEVER_READY;
+            const params = h.params(f.chain, account!);
+            await c.s.send(request("g1", h.method, params));
+            if (i.mode === "auto") {
+              if (!(await c.s.clickInWallet(i.approve))) return ["fail", `could not find ${i.approve} in the wallet window`];
+            } else i.say(`Approve the request in the wallet window (${h.method} on ${f.chain}). Signed, it can do nothing.`);
+            const r = (await c.s.wait({ id: "g1" }, i.mode === "auto" ? 8000 : MANUAL_WAIT_MS))?.data;
+            if (errCode(r) === "unsupported_tx") return would.push(h.method), ["pass", "refused"]; // what a wallet signs is its own business
+            if (errCode(r) !== "(ok)") return ["fail", `got ${errCode(r)} after it was approved`];
+            try {
+              await f.checking({ origin: c.s.topOrigin, ...(c.rpc === undefined ? {} : { rpc: c.rpc }) }).parseResult(h.method, r.result, params);
+              return ["pass", "what came back is what was asked for, signed by the account that connected"];
+            } catch (e) {
+              return ["fail", (e as Error).message];
+            }
+          },
+        ]);
+      });
+      return would.length && outcome[0] === "pass" ? ["pass", `${outcome[1]}. Not signed, by the wallet's own policy: ${would.join(", ")}`] : outcome;
     },
   },
 ];

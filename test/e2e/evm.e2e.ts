@@ -4,11 +4,9 @@
 // Popup blockers are on here, because these libraries await things of their own between the click and the request. Chromium's
 // needs the full browser (its headless shell has none), and Playwright's WebKit cannot turn one on.
 import { chromium, firefox, webkit, type Browser, type BrowserContext, type Page } from "playwright";
-import { build } from "esbuild";
-import path from "node:path";
 import { parseTransaction, recoverTransactionAddress, keccak256, type Hex } from "viem";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildExamples, freePort, killServers, listen, root, spawnServer } from "./harness.js";
+import { buildExamples, bundlePage, freePort, killServers, listen, spawnServer } from "./harness.js";
 
 const all = [
   ["chromium", () => chromium.launch({ channel: "chromium", ignoreDefaultArgs: ["--disable-popup-blocking"] })],
@@ -17,8 +15,6 @@ const all = [
 ] as const;
 const only = process.env.E2E_ENGINES?.split(",");
 const engines = only ? all.filter(([n]) => only.includes(n)) : all;
-
-const bundle = async (file: string) => (await build({ bundle: true, format: "iife", platform: "browser", target: "es2022", write: false, logLevel: "warning", entryPoints: [path.join(root, "test/e2e/pages", file)] })).outputFiles[0]!.text;
 
 let siteUrl = "";
 let walletUrl = "";
@@ -54,7 +50,7 @@ async function node(method: string, params: any[]): Promise<unknown> {
 
 beforeAll(async () => {
   buildExamples();
-  const [page, injected] = [await bundle("evm-app.ts"), await bundle("injected.ts")];
+  const [page, injected] = [await bundlePage("evm-app.ts"), await bundlePage("injected.ts")];
   extension = injected;
   app = await listen((req, res) => {
     if (req.url === "/app.js") return void res.writeHead(200, { "content-type": "text/javascript" }).end(page);

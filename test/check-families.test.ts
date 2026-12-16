@@ -2,7 +2,8 @@
 // for the wrong reason. Here each question is put to a wallet on the kit in a way that it has to say yes to.
 import { describe, expect, it } from "vitest";
 import { FAMILIES } from "../check/families.js";
-import { BITCOIN, BITCOIN_TESTNET4, bitcoin } from "../src/bitcoin/profile.js";
+import { toBase64 } from "../src/base64.js";
+import { BITCOIN, BITCOIN_TESTNET4, bitcoin, readPsbt } from "../src/bitcoin/profile.js";
 import { keySigner as bitcoinSigner } from "../src/bitcoin/signer.js";
 import { bitcoinHandlers } from "../src/bitcoin/wallet.js";
 import { evm } from "../src/evm/profile.js";
@@ -21,13 +22,20 @@ const CHAINS: Record<string, string[]> = { xrpl: ["xrpl:0", "xrpl:1"], eip155: [
 const PROFILES = [xrpl, evm, stellar, bitcoin];
 const all = Object.values(CHAINS).flat();
 const review = { connect: async () => true, sign: async () => true };
+/** One key for bitcoin and another for its test networks, as a wallet has to have it. */
+const keys = { real: bitcoinSigner("11".repeat(32), [BITCOIN]), test: bitcoinSigner(KEY) };
+const twoKeys: typeof keys.real = {
+  chains: CHAINS.bip122!,
+  getAccount: (chain) => keys[chain === BITCOIN ? "real" : "test"].getAccount(chain),
+  sign: (hash, algorithm, what) => keys[what.chain === BITCOIN ? "real" : "test"].sign(hash, algorithm, what),
+};
 const wallet = createWalletCore({
   info: { name: "Yes", chains: all },
   ...combine(
     xrplHandlers({ signer: xrplSigner("sEdTM1uX8pu2do5XvTnutH6HsouMaM2", CHAINS.xrpl), network: { fill: async () => ({ Fee: "12", Sequence: 1, LastLedgerSequence: 5000, ledgerIndex: 4900 }) }, review }),
     evmHandlers({ signer: evmSigner(KEY, CHAINS.eip155), network, review }),
     stellarHandlers({ signer: stellarSigner(encodeSeed(new Uint8Array(32).fill(7)), CHAINS.stellar), review }),
-    bitcoinHandlers({ signer: bitcoinSigner(KEY, CHAINS.bip122), network: { coins: async () => [{ txid: "aa".repeat(32), vout: 0, value: 100_000n }], feeRate: async () => 2 }, review }),
+    bitcoinHandlers({ signer: twoKeys, network: { coins: async () => [{ txid: "aa".repeat(32), vout: 0, value: 100_000n }], feeRate: async () => 2, transaction: async () => "" }, review }),
   ),
 });
 
@@ -49,15 +57,40 @@ describe.each(FAMILIES.map((f) => [f.family, f] as const))("%s", (family, f) => 
     }
   });
 
-  if (f.foreignSignIn) {
-    it("the sign-in for another site is a perfectly good one: the site it names gets it signed, and nobody else", async () => {
-      const { method, params } = f.foreignSignIn!;
+  for (const { method, params } of f.foreignSignIns) {
+    it(`the sign-in for another site is a perfectly good one, and is refused for what it is (${method})`, async () => {
       for (const chain of CHAINS[family]!) {
-        expect((await ask(wallet, method, params(chain), { origin: "https://other-site.example" })).error, chain).toBeUndefined();
+        const there = await ask(wallet, method, params(chain), { origin: "https://other-site.example" });
+        if (method === "bip122_signPsbt") {
+          // Refused to everybody: a message is asked for as one. Worth anything at all, the same PSBT is an ordinary one for somebody else's coin.
+          expect(there.error.code, chain).toBe(-32602);
+          const p = params(chain) as { psbt: string };
+          const tx = readPsbt(p.psbt)!;
+          tx.updateInput(0, { witnessUtxo: { script: tx.getInput(0).witnessUtxo!.script, amount: 1000n } }, true);
+          expect((await ask(wallet, method, { ...p, psbt: toBase64(tx.toPSBT()) })).error.code, chain).toBe(4101);
+        } else expect(there.error, chain).toBeUndefined();
         expect((await ask(wallet, method, params(chain), { origin: "http://127.0.0.1:5000" })).error.code, chain).toBe(-32602);
       }
     });
   }
+
+  it("what it asks a person to approve is signed by a good wallet, and it can tell a good answer from a bad one", async () => {
+    for (const chain of CHAINS[family]!) {
+      const { address } = (await ask(wallet, f.connect, { chain })).result;
+      for (const h of f.harmless) {
+        const params = h.params(chain, address);
+        const { result, error } = await ask(wallet, h.method, params);
+        expect(error, `${h.method} on ${chain}`).toBeUndefined();
+        const judge = async (r: unknown) => f.checking({ origin: "https://site.example" }).parseResult(h.method, r, params);
+        await expect(judge(result), `${h.method} on ${chain}`).resolves.toBeDefined();
+        for (const bad of ["nonsense", {}, null, { ...result, signature: "nonsense", raw: "0x00", xdr: "AAAA", psbt: "AAAA", tx_blob: "00" }]) {
+          await expect(judge(bad), `${h.method} on ${chain}: ${JSON.stringify(bad)?.slice(0, 60)}`).rejects.toThrow();
+        }
+        // The right kind of answer, to another question.
+        if ("message" in params) await expect(judge((await ask(wallet, h.method, { ...params, message: "something else" })).result)).rejects.toThrow();
+      }
+    }
+  });
 
   it("judges a sign-in: the right one passes, and one for another site, nonce, chain or account does not", async () => {
     const [chain, elsewhere] = CHAINS[family]! as [string, string];

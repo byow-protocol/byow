@@ -5,6 +5,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -24,6 +25,12 @@ export function buildExamples(): void {
 /** byow-check is compiled before it runs from a checkout, as it is before it ships. */
 export function buildCheck(): void {
   execFileSync(process.execPath, [path.join(root, "check/build.mjs")], { stdio: "inherit" });
+}
+
+/** A page's script from test/e2e/pages, as one piece of text. */
+export async function bundlePage(file: string): Promise<string> {
+  const out = await build({ bundle: true, format: "iife", platform: "browser", target: "es2022", write: false, logLevel: "warning", entryPoints: [path.join(root, "test/e2e/pages", file)] });
+  return out.outputFiles[0]!.text;
 }
 
 const children: ChildProcess[] = [];
