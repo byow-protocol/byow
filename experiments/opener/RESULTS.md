@@ -25,3 +25,17 @@ Conclusions:
 
 Not measured: real Safari on iOS or macOS (Playwright's WebKit is not Safari), Firefox on Android, in-app
 browsers, headed mode.
+
+## Popup blockers, measured 2026-12-16
+
+`node blockers.mjs`: a real click, then `window.open` after a delay, with the engine's popup blocker on.
+
+| Engine | 0 ms | 100 ms | 900 ms | 2 s | 4.5 s | 7 s |
+|---|---|---|---|---|---|---|
+| Chromium 151.0.7922.34 (the full browser) | opened | opened | opened | opened | opened | **blocked** |
+| Firefox 153.0 | opened | opened | opened | opened | opened | **blocked** |
+| WebKit 26.5 | opened | opened | opened | opened | opened | opened: no blocker in Playwright's build |
+
+So in two engines a click is good for about five seconds, which leaves room for what viem and ethers do of their own before
+they ask a wallet (`test/e2e/evm.e2e.ts` runs both with the blockers on). Nothing is known about Safari, which is said to be
+the strictest, so the SDK opens the window inside the click and needs none of this.

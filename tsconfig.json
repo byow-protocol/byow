@@ -11,6 +11,6 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src", "test", "check", "examples"],
+  "include": ["src", "test", "check", "examples", "experiments"],
   "exclude": ["examples/**/dist", "node_modules"]
 }
