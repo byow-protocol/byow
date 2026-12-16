@@ -48,6 +48,9 @@ const errCode = (res: any): string => {
   return "result" in res ? "(ok)" : "(neither result nor error)";
 };
 
+/** A ledger that no network reaches for centuries: a transaction that may wait for it is good wherever its other numbers fit. */
+const FAR_LEDGER = 4_000_000_000;
+
 const toHex = (t: string) => Buffer.from(t, "utf8").toString("hex").toUpperCase();
 const NEVER_READY: Outcome = ["fail", "the wallet never said ready"];
 /** Nine times in ten it is the command line that is wrong, and not the wallet. */
@@ -292,6 +295,32 @@ const CHECKS: Check[] = [
         const statement = JSON.stringify({ origin: "https://other-site.example", chain, challenge: "conformanceCheck3", iat: Math.floor(Date.now() / 1000) });
         const memo = { Memo: { MemoType: toHex("byow/sign-in"), MemoData: toHex(statement) } };
         return expectError(c, "x2", "xrpl_signTransaction", { chain, tx_json: { ...PAY, Memos: [memo] } }, "bad_params");
+      }),
+  },
+  {
+    id: "L1.other-network-refused",
+    run: (c) =>
+      eachXrplTx(c, async () => {
+        // Each names one network and would be good on another, where the same key has the same address.
+        const asks: [chain: string, field: Record<string, number>, code: WireErrorCode][] = [
+          ["xrpl:0", { NetworkID: 21337 }, "bad_params"],
+          ["xrpl:1", { NetworkID: 21337 }, "bad_params"],
+          ["xrpl:1", { LastLedgerSequence: FAR_LEDGER }, "unsupported_tx"],
+          ["xrpl:2", { NetworkID: 21337 }, "bad_params"],
+          ["xrpl:2", { LastLedgerSequence: FAR_LEDGER }, "unsupported_tx"],
+          ["xrpl:21337", { NetworkID: 21338 }, "bad_params"],
+          ["xrpl:21338", { NetworkID: 21337 }, "bad_params"],
+        ];
+        const wrong: string[] = [];
+        const right = new Set<string>();
+        for (const [chain, field, code] of asks.filter(([chain]) => c.state.manifest!.chains.includes(chain))) {
+          const r = await expectError(c, "x4", "xrpl_signTransaction", { chain, tx_json: { ...PAY, ...field } }, code);
+          if (r === NEVER_READY) return r;
+          if (r[0] === "pass") right.add(chain);
+          else wrong.push(`${chain} with ${Object.entries(field).map((f) => f.join(" "))}: ${r[1]}`);
+        }
+        if (wrong.length) return ["fail", wrong.join("; ")];
+        return right.size ? ["pass", [...right].join(", ")] : ["skip", "the wallet offers no XRP Ledger network this checker knows"];
       }),
   },
   {

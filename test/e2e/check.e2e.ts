@@ -69,7 +69,7 @@ describe("byow-check", () => {
       expect(json).not.toBeNull();
       const all = [...json!.preflight.results, ...json!.runs.flatMap((r) => r.results)];
       expect(all.filter((r) => r.status !== "pass").map((r) => `${r.id}:${r.status}`)).toEqual([]);
-      expect(json!.runs[0]!.results).toHaveLength(23);
+      expect(json!.runs[0]!.results).toHaveLength(24);
       // One wallet, four kinds of chain: the rules about connecting and signing were asked of each.
       expect(json!.runs[0]!.results.find((r) => r.id === "L2.approve-connect")!.detail).toContain("(xrpl_connect, eip155_connect, stellar_connect, bip122_connect)");
       expect(json!.runs[0]!.results.find((r) => r.id === "L1.no-auto-sign")!.detail).toContain("eth_signTypedData_v4");
@@ -82,7 +82,7 @@ describe("byow-check", () => {
     expect(json!.runs.map((r) => r.engine)).toEqual(["chromium", "webkit", "firefox"]);
     expect(code).toBe(0);
     const text = await exec([path.join(root, "check/cli.mjs"), toy, "--approve", "#approve", "--reject", "#reject", "--browser", "all", "--no-color"]);
-    expect(text.stdout).toMatch(/Per engine\n {2}✓ chromium {2}23 passed\n {2}✓ webkit {4}23 passed\n {2}✓ firefox {3}23 passed\n/);
+    expect(text.stdout).toMatch(/Per engine\n {2}✓ chromium {2}24 passed\n {2}✓ webkit {4}24 passed\n {2}✓ firefox {3}24 passed\n/);
   });
 
   it("fails a naive wallet on the checks that protect users", async () => {
@@ -91,7 +91,7 @@ describe("byow-check", () => {
     const mustFail = [
       "L0.unknown-method", "L0.malformed-with-id", "L0.malformed-no-id", "L0.positional-params", "L0.oversize", "L0.ignores-non-byow",
       "L1.origin-lock", "L1.no-auto-approve", "L1.one-ui-request-per-document", "L1.unsupported-chain-before-ui", "L1.bad-params-before-ui",
-      "L1.chain-outside-manifest", "L1.no-auto-sign", "L1.signature-field-refused", "L1.sign-in-memo-refused", "L1.sign-in-text-refused",
+      "L1.chain-outside-manifest", "L1.no-auto-sign", "L1.signature-field-refused", "L1.sign-in-memo-refused", "L1.other-network-refused", "L1.sign-in-text-refused",
     ];
     for (const id of mustFail) expect(failed, id).toContain(id);
     // One run names everything there is to fix, not just the first chain it went wrong on.

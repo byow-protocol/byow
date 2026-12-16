@@ -232,9 +232,11 @@ for each. Three things are worth knowing for whoever writes the next family:
   sign a login to another site. The rule "no sign-in for anybody else" has to hold for every method that signs, not for the one
   that signs messages.
 - **Ask which network a signature is for.** On EVM chains and Stellar it says so. On Bitcoin, and on the XRP Ledger below network
-  id 1024, it does not, and a wallet with one key on the real network and a test one can be asked for play money and give the
-  real kind. **Any wallet that signs whatever fields a site sets should check this in its own code**, the first production wallet
-  included: the rule is SPEC 5.3's.
+  id 1025, it does not, and a wallet with one key on the real network and a test one can be asked for play money and give the
+  real kind. **Any wallet that signs whatever fields a site sets should check this in its own code.** The first rule written here
+  was wrong in both directions. It refused every number a site filled in on a test network, which is what xrpl.js's `autofill`
+  does, though only the expiry decides. And it let a `NetworkID` through, with which a payment in test XRP is one in real XAH.
+  Two payments, signed for testnet and taken by two other test networks, proved it the same day (SPEC 5.3, Appendix E).
 - **Silence says something too.** A wallet that answered `internal` at once when there was too little money told any page what the
   account could pay. Now the user hears it first, and the site only after they have acted.
 

@@ -53,7 +53,7 @@ describe("validateConnectParams", () => {
 
 describe("validateSignParams", () => {
   it("lets the site set any field the wallet could otherwise fill, and Flags, Memos and tags: they are the site's", () => {
-    for (const k of ["Account", "Fee", "Sequence", "TicketSequence", "LastLedgerSequence", "NetworkID", "Flags", "SourceTag", "DestinationTag", "AccountTxnID"]) {
+    for (const k of ["Account", "Fee", "Sequence", "TicketSequence", "LastLedgerSequence", "Flags", "SourceTag", "DestinationTag", "AccountTxnID"]) {
       const v = k === "Account" ? A : k === "Fee" ? "12" : 1;
       expect(validateSignParams(sign(pay({ [k]: v }))).tx_json[k], k).toBe(v);
     }
@@ -72,6 +72,18 @@ describe("validateSignParams", () => {
       expect(() => validateSignParams(sign(pay({ [k]: k === "Signers" ? [] : "AB" }))), k).toThrow(code("bad_params"));
       expect(() => validateSignParams(sign(pay({ [k]: k === "Signers" ? [] : "AB" }))), k).toThrow(new RegExp(k));
     }
+  });
+
+  it("SECURITY: refuses a NetworkID that is not the chain's own: the signature would be good on the network it names", () => {
+    const on = (chain: string, NetworkID: unknown) => () => validateSignParams({ chain, tx_json: pay({ NetworkID }) });
+    // The XRP Ledger takes none, its own number included, and Xahau takes only its own.
+    for (const chain of ["xrpl:0", "xrpl:1", "xrpl:2", "xrpl:1024"]) for (const id of [0, 1, 2, 1024, 21337, 21338, "21337", null]) expect(on(chain, id), `${chain} ${id}`).toThrow(code("bad_params"));
+    for (const [chain, own] of [["xrpl:21337", 21337], ["xrpl:21338", 21338], ["xrpl:1025", 1025]] as const) {
+      expect(on(chain, own)().tx_json.NetworkID).toBe(own);
+      for (const id of [0, 1, 21337, 21338, String(own), null].filter((n) => n !== own)) expect(on(chain, id), `${chain} ${id}`).toThrow(code("bad_params"));
+    }
+    expect(on("xrpl:1", 21337)).toThrow(/leave it out/);
+    expect(on("xrpl:21338", 21337)).toThrow(/21338/);
   });
 
   it("refuses a transaction carrying a sign-in memo, in either case of hex", () => {

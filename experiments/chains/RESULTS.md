@@ -51,6 +51,21 @@ testnet (`1449000`), Flare (`14`), Coston2 (`114`), Songbird (`19`), Coston (`16
 | `checkPayment` afterwards, for the invoice and for tag 4243 | paid, and no |
 | `checkPayment` of a hash nobody has sent, after its last ledger | never (`pending: false`) |
 
+## Signed for one network, taken by another
+
+A wallet that signs whatever fields a site sets, and that had neither rule of SPEC 5.3, was asked through BYOW for two
+signatures on the XRP Ledger testnet (`xrpl:1`, `submit: false`). Its screen called both a payment of 5 XRP on testnet. The site
+then submitted them elsewhere, where the same key has the same address. Test money on every network.
+
+| What the site wrote into the request | Where it was submitted | Result |
+|---|---|---|
+| devnet's `Sequence` and `LastLedgerSequence` | XRP Ledger devnet | `E2F707593BF0DAA5A6C0886CBD8482C6ED7ACF0A912A8D3EEEA359ECE180E451`, `tesSUCCESS`, ledger 570498: 5 XRP delivered |
+| Xahau testnet's, and `NetworkID: 21338` | Xahau testnet | `4851F690F5B282ADDAC7849E6EFE441A2B9C23BCB7D6DF63030C77CCBEAEA279`, `tesSUCCESS`, ledger 14982435: 5 XAH delivered |
+
+Mainnet's numbers, or Xahau's `21337`, would have made them payments in real money; that was not tried. With both rules the requests
+are refused before any screen, and `byow-check` asks for that (`L1.other-network-refused`). The first rule can be a number written
+into the wallet because the networks are so far apart: on that day mainnet was at ledger 109,037,094, testnet at 548,575 and devnet at 570,446.
+
 ## Stellar testnet
 
 | What | Result |

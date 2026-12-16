@@ -30,7 +30,7 @@ so the loop below ends on a number and not on the agent's opinion.
 > 4. Never log, send or store the seed anywhere except the key store you were told to use. Never ask a
 >    user to paste a seed into a page that a site opened. Give each family of chains a key of its own, and test networks
 >    another: on Bitcoin and the XRP Ledger a signature does not say which network it is for, so with one key on both, a
->    request for test money can be good for the real kind. The kit refuses to sign in those cases.
+>    request for test money can be good for the real kind. The kit refuses to sign what the real ledger would take too.
 > 5. Sign what the site sent or refuse it. Never change a field to something you like better, and never add
 >    a tag or a memo of your own.
 > 6. Show every row the kit gives you, its `warn` beside it, and the `fee`. A row left out is something the user signed

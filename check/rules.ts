@@ -225,6 +225,14 @@ export const RULES: readonly Rule[] = [
     spec: SIGN_IN,
   },
   {
+    id: "L1.other-network-refused",
+    group: "L1",
+    label: "A tx that fits another network is refused",
+    why: "One key has the same address on every XRP Ledger network and on Xahau, and an XRP Ledger signature does not say which network it is for. A site could have the user approve test money and spend the signature where the money is real.",
+    fix: "Before any UI, refuse a NetworkID that is not the chain's own: -32602 (bad_params). On a test network also refuse a LastLedgerSequence that mainnet has not closed yet: 4301 (unsupported_tx). The kit does both. With a signer of your own, ask fitsMainnet (byow-protocol/xrpl) about the finished transaction.",
+    spec: "53-xrpl_signtransaction",
+  },
+  {
     id: "L1.sign-in-text-refused",
     group: "L1",
     label: "A sign-in to another site is not signed",

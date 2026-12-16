@@ -1,7 +1,7 @@
 # BYOW: Bring Your Own Wallet
 
-**Version 0.2, draft, 2026-11-11; EVM chains, Stellar and Bitcoin added 2026-12-16.** The key words MUST, SHOULD
-and MAY are used as in RFC 2119.
+**Version 0.2, 2026-11-11; EVM chains, Stellar and Bitcoin added 2026-12-16.** Anything may still change before 1.0 (section
+17). The key words MUST, SHOULD and MAY are used as in RFC 2119.
 
 How to read the marks:
 
@@ -309,6 +309,7 @@ result: { tx_blob: string, hash: string, submitted: boolean, engine_result?: str
 - **The wallet may refuse anything** by its own policy, with `unsupported_tx`.
 - The signature is always the wallet's: a request that sets `SigningPubKey`, `TxnSignature` or `Signers`
   MUST be refused `bad_params`.
+- A `NetworkID` is the chain's own, or it is absent. Any other MUST be refused `bad_params` (below).
 
 **Naming the account.** A site names the account to sign as with `account`, or with `tx_json.Account`; if it
 gives both they MUST match. A wallet whose account is a different one answers `wrong_account`.
@@ -318,12 +319,24 @@ not approved. So the account check happens **after** approval (the review SHOULD
 for a different account), `wrong_account` carries no address, and a failure to prepare a transaction is a
 generic `internal` that comes only after the user has acted (section 5).
 
-**Which network [audit].** On a network whose id is 1024 or less (mainnet, testnet and devnet all are), a
-transaction does not say which network it is for. With one key on several of them, the same signed bytes are good on
-each where the sequence number and the expiry fit. So a wallet that uses one key on mainnet and on such a test network
-MUST refuse (`unsupported_tx`), on the test network, a transaction whose `Sequence`, `TicketSequence` or
-`LastLedgerSequence` the site chose: a site could otherwise ask for test money and be given the real kind. A key of
-its own for test networks is better still.
+**Which network [audit].** One key has the same address on every network of the XRP Ledger's family. A signature that
+two of them would take is good on both, whatever the wallet's screen called it, so a site could ask for test money and
+be given the real kind. Two signatures that a wallet without these rules showed as payments on testnet were taken by
+devnet and by Xahau's testnet (Appendix E). Both rules hold before any UI:
+
+- **A `NetworkID` that is not the chain's own MUST be refused** (`bad_params`). A network whose id is 1024 or less
+  takes none at all, so there every `NetworkID` is another network's: `NetworkID: 21337` in a request for `xrpl:1` is a
+  payment in test XRP on the screen, and in XAH on Xahau.
+- **On a test network whose id is 1024 or less, a wallet MUST NOT sign what mainnet could still take.** Nothing in such
+  a transaction says which network it is for (testnet and devnet are 1 and 2). What ties it to a ledger is
+  `LastLedgerSequence`, which the signature covers: mainnet takes no transaction whose last ledger it has closed,
+  whatever its sequence number or ticket. So a wallet refuses (`unsupported_tx`) one that a site set to a ledger
+  mainnet has not closed yet, and signs none whose own node supplied such a number, or that has none. A number written
+  into the wallet is enough to tell: mainnet had closed ledger 109,000,000 in December 2026, when the test networks stood
+  near 550,000 (`fitsMainnet`). The rule leaves alone a site that fills in the test network's own numbers, as xrpl.js's
+  `autofill` does.
+
+A key of its own for test networks is better still.
 
 **Addresses.** Every address a transaction names MUST pass the full classic-address checksum before the
 user sees anything **[review]**. Shape alone lets a wallet show a transaction, get approval, and then fail
@@ -393,7 +406,7 @@ things differ, and none of them is a new method.
   review names the chain's own coin, and a token whose code is the chain's coin is flagged (5.4).
 - **`NetworkID`.** A network whose id is above 1024 requires the transaction to say which network it is for,
   and a lower one refuses a transaction that does. `NetworkID` is already on the wallet's fill list (5.3), so
-  a site sends none and the wallet adds it. The sign-in transaction (5.2) carries none, and is refused all
+  a site sends none and the wallet adds it, and one that is not the chain's own is refused. The sign-in transaction (5.2) carries none, and is refused all
   the same (Appendix B).
 - **The definitions.** A transaction blob only means something against a table of fields and transaction
   types. Xahau has types the XRP Ledger does not (`ClaimReward`, `SetHook`, `Invoke`, `URITokenMint`,
@@ -940,6 +953,7 @@ Every wallet MUST:
 | W20 | Check, after the user approves and before it signs, that the request is still wanted: not expired, not closed (8.6) | handlers (`assertWanted`) |
 | W21 | Check what its own signer returned before sending it: a device that signed something else is found there | handlers. On the XRP Ledger, when given something to read it with: `check: checkSignedTx` |
 | W22 | Name the network on every review (section 5) | handlers put it in the rows |
+| W25 | Sign nothing that another network than the one asked for would take (5.3, 5.10) | handlers, on the XRP Ledger. On Bitcoin, a key of its own for test networks: docs only |
 
 A wallet that people will name by its domain SHOULD answer at its front door, `/.well-known/byow` (section 10): the wallet
 itself, or a redirect to it on the same origin that keeps the fragment (7.6).
@@ -1395,6 +1409,7 @@ oKGio6SlpqeoqaqrnToWXiqlcM8BR73xNVTw_FyOMHSwjWAa-W1S6Q2JWSO_EzOXwEZxB33-fad-JeqX
 | XRPL EVM testnet | Sign-in; a payment; a token created and paid with; a smart account that exists signing in (ERC-1271); viem through `eip1193Provider`; a type 0 transaction; the same transaction submitted twice | all succeeded on the chain, and `checkPayment` refused the same hash for another amount, payer or shop |
 | XRPL EVM and its testnet, Flare, Coston2, Songbird, Coston, Ethereum, Base, Sepolia | A smart account that does not exist yet signing in (ERC-6492), by read-only calls | the owner accepted, a stranger refused, and refused with no `rpc` to ask, on all nine |
 | XRP Ledger testnet | Sign-in with the account's keys read from the ledger; a payment with a destination tag, submitted by the site; `checkPayment` before it was sent, after it was validated, and for another tag | "not yet", "paid", "no" |
+| XRP Ledger testnet, devnet and Xahau testnet | Two payments signed for `xrpl:1` by a wallet without the two rules of 5.3, submitted to the other networks | `tesSUCCESS` on both: one paid in devnet's XRP, the other in Xahau's XAH. With the rules, both requests are refused before any UI |
 | Stellar testnet | Sign-in with the signers read from the ledger; a payment with a memo; the same envelope submitted twice; `checkPayment` | paid once |
 | Bitcoin regtest, judged by Bitcoin Core 32.1 | Payments from native segwit, taproot and nested segwit; a PSBT signed by two wallets | mined; with one bit of a signature changed, refused |
 

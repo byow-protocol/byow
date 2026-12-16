@@ -34,6 +34,21 @@ export const networkIdFor = (chain: string): number | undefined => {
   return Number.isSafeInteger(id) && id > 1024 ? id : undefined;
 };
 
+/**
+ * A ledger that mainnet has already closed: it was at 109,037,094 on 2026-12-16, with testnet and devnet near 550,000.
+ * Raise it any time; never above where mainnet is.
+ */
+export const MAINNET_CLOSED_LEDGER = 109_000_000;
+
+/**
+ * Would mainnet take this transaction too, though it is for the test network `chain`? On the networks with an id up to 1024 a
+ * transaction does not say which one it is for, and one key has the same address on all of them. What ties a signature to a
+ * ledger is the last one it may go into: mainnet takes no transaction whose last ledger it has closed, whatever its sequence number
+ * or ticket. So ask this of the finished transaction before signing (SPEC 5.3). One with no last ledger never expires, and fits.
+ */
+export const fitsMainnet = (tx: Record<string, unknown>, chain: string): boolean =>
+  chain !== "xrpl:0" && networkIdFor(chain) === undefined && !(typeof tx.LastLedgerSequence === "number" && tx.LastLedgerSequence <= MAINNET_CLOSED_LEDGER);
+
 const NETWORKS: Readonly<Record<string, string>> = { "xrpl:0": "XRP Ledger", "xrpl:1": "XRP Ledger Testnet", "xrpl:2": "XRP Ledger Devnet", "xrpl:21337": "Xahau", "xrpl:21338": "Xahau Testnet" };
 /** What people call this chain. */
 export const networkName = (chain: string): string => NETWORKS[chain] ?? `XRPL network ${chain.slice(XRPL_FAMILY.length + 1)}`;
@@ -218,7 +233,7 @@ function depthOk(v: unknown, depth = 0): boolean {
 
 /**
  * Which transaction TYPES and fields a wallet will sign is the wallet's business, so nothing here refuses on
- * meaning. A site may set any field of the transaction except the signature itself.
+ * meaning. A site may set any field of the transaction except the signature itself, and another network's number.
  */
 export function validateSignParams(params: unknown): SignParams {
   if (!isPlainObject(params)) return badParams("params must be an object { chain, tx_json, account?, submit? }");
@@ -229,6 +244,10 @@ export function validateSignParams(params: unknown): SignParams {
   if (!depthOk(tx)) badParams("tx_json is too deep or too large");
   for (const k of SIGNATURE_FIELDS) if (k in tx) badParams(`tx_json.${k} belongs to the signature; remove it from the request`);
   if (hasSignInMemo(tx)) badParams("a sign-in transaction comes from xrpl_connect and cannot be requested here");
+  // The ledger the request names refuses another's number, and the ledger whose number it is does not: there the same key has the same
+  // address, so what was shown as a payment in test XRP would be good for real XAH.
+  const id = networkIdFor(chain);
+  if (tx.NetworkID !== undefined && tx.NetworkID !== id) badParams(`tx_json.NetworkID is not ${chain}'s: leave it out${id === undefined ? "" : `, or send ${id}`}`);
   if (account !== undefined && (typeof account !== "string" || !ADDRESS_RE.test(account))) badParams("params.account must be an XRPL address");
   if (tx.Account !== undefined && (typeof tx.Account !== "string" || !ADDRESS_RE.test(tx.Account))) badParams("tx_json.Account must be an XRPL address");
   if (account !== undefined && tx.Account !== undefined && account !== tx.Account) badParams("params.account and tx_json.Account name different accounts");

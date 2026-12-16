@@ -3,7 +3,7 @@ import { decode, encode } from "ripple-binary-codec";
 import { describe, expect, it, vi } from "vitest";
 import { ByowError } from "../src/protocol.js";
 import { createWalletCore, createWalletServer, type SignView } from "../src/wallet/index.js";
-import { describeTx, signInTransaction, type Row } from "../src/xrpl/profile.js";
+import { describeTx, fitsMainnet, signInTransaction, type Row } from "../src/xrpl/profile.js";
 import { seedSigner } from "../src/xrpl/signer.js";
 import { xrplHandlers, type XrplNetwork, type XrplReview } from "../src/xrpl/wallet.js";
 import { checkSignedPayment, checkSignedTx, keyMayActFor, keyMayActForAccount, verifySignIn, xrplVerified } from "../src/xrpl/verify.js";
@@ -1016,17 +1016,50 @@ describe("review findings, December 2026", () => {
 
   it("SECURITY: a request for a test network cannot be made to fit the real ledger, where the same key has an account", async () => {
     const tx = { TransactionType: "Payment", Destination: platform, Amount: "1000000000" };
-    const both = ["xrpl:0", "xrpl:1"];
-    // Without this rule the two would be the same bytes: below network id 1024 nothing in a transaction says which ledger it is for.
-    for (const fits of [{ Sequence: 91234567 }, { LastLedgerSequence: 101000000 }, { TicketSequence: 91234567, Sequence: 0 }]) {
-      const w = wallet(both, everything);
-      expect((await w.call("xrpl:1", { ...tx, ...fits })).error, JSON.stringify(fits)).toMatchObject({ code: E.unsupported_tx, message: expect.stringContaining("real ledger") });
-      expect(w.shown).toEqual([]);
-      expect((await wallet(both, everything).call("xrpl:0", { ...tx, ...fits })).error).toBeUndefined(); // on the real one the site may choose them
-      expect((await wallet(["xrpl:1", "xrpl:2"], everything).call("xrpl:1", { ...tx, ...fits })).error).toBeUndefined(); // and where there is no real one
-      expect((await wallet([...both, "xrpl:21338"], everything).call("xrpl:21338", { ...tx, ...fits })).error).toBeUndefined(); // and where a transaction names its network
+    const MAINNET_NOW = 109_037_094; // on 2026-12-16, with the test networks near 550,000
+    // Without this rule the two would be the same bytes: below network id 1025 nothing in a transaction says which ledger it is for.
+    for (const fits of [{ LastLedgerSequence: MAINNET_NOW + 100 }, { Sequence: 91234567, LastLedgerSequence: MAINNET_NOW + 100 }, { TicketSequence: 91234567, Sequence: 0, LastLedgerSequence: 4294967295 }, { LastLedgerSequence: String(MAINNET_NOW) }]) {
+      for (const chains of [["xrpl:0", "xrpl:1", "xrpl:2"], ["xrpl:1", "xrpl:2"]]) { // a wallet that has no mainnet may share its key with one that does
+        for (const chain of ["xrpl:1", "xrpl:2"]) {
+          const w = wallet(chains, everything);
+          expect((await w.call(chain, { ...tx, ...fits })).error, JSON.stringify(fits)).toMatchObject({ code: E.unsupported_tx, message: expect.stringContaining("real ledger") });
+          expect(w.shown).toEqual([]);
+        }
+      }
+      if (typeof fits.LastLedgerSequence !== "number") continue;
+      expect((await wallet(["xrpl:0", "xrpl:1"], everything).call("xrpl:0", { ...tx, ...fits })).error).toBeUndefined(); // on the real one they are its own
+      expect((await wallet(["xrpl:0", "xrpl:21338"], everything).call("xrpl:21338", { ...tx, ...fits })).error).toBeUndefined(); // and a transaction that names its network is good there only
     }
-    expect((await wallet(both).call("xrpl:1", tx)).error).toBeUndefined();
+  });
+
+  it("signs a test network's own numbers as the site wrote them: xrpl.js's autofill writes them all", async () => {
+    const tx = { TransactionType: "Payment", Destination: platform, Amount: "1000000" };
+    for (const own of [{}, { Sequence: 548100, Fee: "12", LastLedgerSequence: 548595 }, { Sequence: 91234567 }, { TicketSequence: 548100, Sequence: 0, LastLedgerSequence: 600000 }]) {
+      const r = await wallet(["xrpl:0", "xrpl:1"], everything).call("xrpl:1", { ...tx, ...own });
+      expect(r.error, JSON.stringify(own)).toBeUndefined();
+      const signed = decode(r.result.tx_blob) as Record<string, unknown>;
+      expect(signed).toMatchObject(own);
+      expect(fitsMainnet(signed, "xrpl:1")).toBe(false); // whatever the site wrote, what was signed can never land on the real ledger
+    }
+  });
+
+  it("SECURITY: a node that answers with the real ledger's number gets nothing signed for a test network", async () => {
+    const shown: SignView[] = [];
+    const signed: object[] = [];
+    const signer = seedSigner(ED_SEED, ["xrpl:1"]);
+    const core = createWalletCore({
+      info: { name: "T", chains: ["xrpl:1"] },
+      onError: () => {},
+      ...xrplHandlers({
+        signer: { ...signer, signTx: async (t, c) => (signed.push(t), signer.signTx(t, c)) },
+        network: { fill: async () => ({ Fee: "12", Sequence: 7, LastLedgerSequence: 109_037_194, ledgerIndex: 109_037_094 }) },
+        review: { connect: async () => true, sign: async (v) => (shown.push(v), true) },
+      }),
+    });
+    const { response } = await core.handle({ jsonrpc: "2.0", id: "x", method: "xrpl_signTransaction", params: { chain: "xrpl:1", tx_json: { TransactionType: "Payment", Destination: platform, Amount: "1000000" } } }, { origin: ORIGIN, originProof: "browser", carrier: "page" });
+    expect((response as any).error.code).toBe(E.internal);
+    expect(signed).toEqual([]);
+    expect(shown[0]!.rows[0]!.label).toBe("Problem");
   });
 
   it("says which network it is for, whoever wrote the rows: real money and test money look alike without it", async () => {

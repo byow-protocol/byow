@@ -17,6 +17,7 @@ import {
   XRPL_FAMILY,
   XRPL_SIGN,
   describeTx,
+  fitsMainnet,
   formatDrops,
   isValidClassicAddress,
   networkIdFor,
@@ -148,10 +149,10 @@ export function xrplHandlers(o: XrplWalletOptions): HandlerSet {
     const p = validateSignParams(params);
     if (!o.signer.chains.includes(p.chain)) throw new ByowError("unsupported_chain", `${p.chain} is not supported by this wallet.`, { supported: o.signer.chains });
     const tx = p.tx_json;
-    // On the networks with an id up to 1024 a transaction does not say which one it is for. With one key on the real ledger and on a test one,
-    // a site that asks for test money and chooses these numbers itself gets a payment that is good on the real ledger.
-    if (p.chain !== "xrpl:0" && networkIdFor(p.chain) === undefined && o.signer.chains.includes("xrpl:0") && ["Sequence", "TicketSequence", "LastLedgerSequence"].some((k) => tx[k] !== undefined)) {
-      throw new ByowError("unsupported_tx", "On a test network this wallet chooses Sequence and LastLedgerSequence itself: a transaction that fits the real ledger would be good there too.");
+    // A site that asks for test money and chooses the expiry itself could get a payment that is good on the real ledger, where the same
+    // key has an account. The test network's own numbers, as xrpl.js's autofill writes them, are fine.
+    if (tx.LastLedgerSequence !== undefined && fitsMainnet(tx, p.chain)) {
+      throw new ByowError("unsupported_tx", `tx_json.LastLedgerSequence is not one of ${networkName(p.chain)}'s, so the real ledger would take this transaction too: leave it out, or read it from that network.`);
     }
     if (tx.Fee !== undefined && (typeof tx.Fee !== "string" || !/^\d{1,12}$/.test(tx.Fee) || BigInt(tx.Fee) > maxFee)) tooDear();
 
@@ -177,6 +178,7 @@ export function xrplHandlers(o: XrplWalletOptions): HandlerSet {
       if (needsSequence) full.Sequence = fill.Sequence;
       if (full.Fee === undefined) full.Fee = fill.Fee;
       if (full.LastLedgerSequence === undefined) full.LastLedgerSequence = fill.LastLedgerSequence;
+      if (fitsMainnet(full, p.chain)) nonsense("mainnet's ledger number for a test network");
       if (full.NetworkID === undefined && fill.NetworkID !== undefined) {
         if (networkIdFor(p.chain) !== fill.NetworkID) nonsense("another network's NetworkID");
         full.NetworkID = fill.NetworkID;

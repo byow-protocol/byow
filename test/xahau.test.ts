@@ -277,10 +277,12 @@ describe("the wallet kit on Xahau", () => {
     expect((await signWith("xrpl:0")).tx).not.toHaveProperty("NetworkID");
   });
 
-  it("never alters a NetworkID the site set, and refuses an adapter that names another network", async () => {
-    const own = { ...pay, NetworkID: 21338 };
+  it("signs the NetworkID a site set when it is the chain's own, and refuses another's, from a site or from an adapter", async () => {
+    const own = { ...pay, NetworkID: 21337 };
     const { handlers } = xrplHandlers({ signer: seedSigner("sEdTM1uX8pu2do5XvTnutH6HsouMaM2", [MAINNET]), network: { fill: async () => ({ Fee: "12", Sequence: 5, LastLedgerSequence: 5000, ledgerIndex: 4900 }) }, review: { connect: async () => true, sign: async () => true }, describe: () => [{ label: "Payment", value: "shown" }] });
-    expect(decode(((await handlers.xrpl_signTransaction!({ chain: MAINNET, tx_json: own }, ctx)) as { tx_blob: string }).tx_blob)).toMatchObject({ NetworkID: 21338 });
+    expect(decode(((await handlers.xrpl_signTransaction!({ chain: MAINNET, tx_json: own }, ctx)) as { tx_blob: string }).tx_blob)).toMatchObject({ NetworkID: 21337 });
+    // Whatever the wallet's own screen can explain: test money on the screen would be real money on the other network.
+    await expect(handlers.xrpl_signTransaction!({ chain: MAINNET, tx_json: { ...pay, NetworkID: 21338 } }, ctx)).rejects.toThrow(/NetworkID/);
     const wrong = xrplHandlers({ signer: seedSigner("sEdTM1uX8pu2do5XvTnutH6HsouMaM2", [MAINNET]), network: { fill: async () => ({ Fee: "12", Sequence: 5, LastLedgerSequence: 5000, ledgerIndex: 4900, NetworkID: 1 }) }, review: { connect: async () => true, sign: async () => true } });
     await expect(wrong.handlers.xrpl_signTransaction!({ chain: MAINNET, tx_json: pay }, ctx)).rejects.toThrow(/could not prepare/);
   });
