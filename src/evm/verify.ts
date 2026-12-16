@@ -71,7 +71,7 @@ export async function verifySignature(address: string, hash: Uint8Array, signatu
   if (signer !== null && sameAddress(signer, address)) return { ok: true, by: "key" };
   const ask = rpcFor(o.rpc, o.chain);
   if (!ask) return no("not signed by this address's own key. If it is a smart account only its contract can say: pass { rpc } for the chain");
-  return (await contractAccepts(ask, o.chain, address, hash, signature)) ? { ok: true, by: "contract" } : no("the signature does not verify");
+  return (await contractAccepts(ask, o.chain, address, hash, signature)) ? { ok: true, by: "contract" } : no(`not signed by this address's own key, and no contract at it on ${o.chain} accepts the signature`);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -82,7 +82,7 @@ export type SignInCheck = { ok: true; address: string; by: "key" | "contract"; /
 export interface SignInExpectation {
   /** The origin YOU serve, or a list of them. Never read it from the request. */
   origin: string | readonly string[];
-  /** Where YOUR links send their answers: your return page's URL, your mailbox's URL. Absent: you take no sign-ins by link (SPEC 8.7). */
+  /** Where YOUR links send their answers: your return page's URL, your mailbox's URL. Absent: you take no sign-ins by link (SPEC 8.6). */
   links?: readonly string[];
   chain: string;
   /** The nonce YOU issued. Single use: delete it before you call this. */

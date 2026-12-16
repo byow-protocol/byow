@@ -29,6 +29,10 @@ What it showed: a node answers a transaction it already has with an error ("tx a
 Hardhat). A wallet and a site may both submit, so that error is not a failure, and no list of wordings is ever complete.
 `sendRaw` asks the node whether it has the transaction instead.
 
+Several nodes answer at one public URL, and they are not always at the same block (two heads were seen at one moment). In one of
+five runs a smart account was refused seconds after it was created, because the node that was asked had not seen it yet: afterwards
+20 of 20 sign-ins by its owner were accepted and 20 of 20 by a stranger refused. In one, a call timed out: `checkPayment` throws then, which is not a no.
+
 ## Smart accounts that do not exist yet (ERC-6492)
 
 One `eth_call`, nothing deployed, nothing sent. On each of nine chains the owner's signature is accepted, a stranger's is

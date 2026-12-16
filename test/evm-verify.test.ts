@@ -80,6 +80,8 @@ describe("smart accounts: only the chain can say", () => {
 
   it("a no, a revert, or anything but a clean yes is a no", async () => {
     const say = (eth_call: unknown) => verifySignature(SHOP, hashMessage("hi"), signature, { chain: CHAIN, rpc: yes({ eth_call }) });
+    // The usual cause is a smart account that is not on this chain, so the answer names the chain and does not only blame the signature.
+    expect(await say("0x00")).toEqual({ ok: false, reason: `not signed by this address's own key, and no contract at it on ${CHAIN} accepts the signature` });
     for (const answer of ["0x00", "0x", "0x02", "0x0100", null, 1, true, "0x" + "00".repeat(31) + "02"]) expect((await say(answer)).ok, String(answer)).toBe(false);
     expect((await say("0x" + "00".repeat(31) + "01")).ok).toBe(true); // some nodes pad to a word
     for (const e of [Object.assign(new Error("execution reverted"), { code: 3 }), new Error("execution reverted: nope"), new Error("wrapped", { cause: { code: 3 } })]) expect((await say(() => Promise.reject(e))).ok, String(e)).toBe(false);

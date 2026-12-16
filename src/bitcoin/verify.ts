@@ -41,7 +41,7 @@ export type SignInCheck = { ok: true; address: string; /** Unix seconds. */ iat:
 export interface SignInExpectation {
   /** The origin YOU serve, or a list of them. Never read it from the request. */
   origin: string | readonly string[];
-  /** Where YOUR links send their answers: your return page's URL, your mailbox's URL. Absent: you take no sign-ins by link (SPEC 8.7). */
+  /** Where YOUR links send their answers: your return page's URL, your mailbox's URL. Absent: you take no sign-ins by link (SPEC 8.6). */
   links?: readonly string[];
   chain: string;
   /** The nonce YOU issued. Single use: delete it before you call this. */

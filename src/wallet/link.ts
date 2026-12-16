@@ -56,20 +56,28 @@ function defaultStore(): AnswerStore {
   }
 }
 
-/** Answers that were given, by link. Only results: a refusal used nothing up, and the user may think again. */
+/** What became of a link. With no response yet, a window of this wallet has it: the user said yes there, or its answer is on the way. */
+interface Answered {
+  until: number;
+  response?: RpcResponse;
+}
+
+/** The links this wallet has dealt with, the same for all of its windows. */
 function answered(store: AnswerStore, nowS: number) {
-  const read = (): Record<string, { until: number; response: RpcResponse }> => {
+  const read = (): Record<string, Answered> => {
     try {
-      const all = JSON.parse(store.getItem(REMEMBERED) ?? "{}") as Record<string, { until: number; response: RpcResponse }>;
+      const all = JSON.parse(store.getItem(REMEMBERED) ?? "{}") as Record<string, Answered>;
       return Object.fromEntries(Object.entries(all).filter(([, a]) => a.until >= nowS));
     } catch {
       return {};
     }
   };
   return {
-    get: (id: string): RpcResponse | undefined => read()[id]?.response,
-    put(id: string, response: RpcResponse, until: number): void {
-      const newest = Object.entries({ ...read(), [id]: { until, response } }).slice(-50);
+    get: (id: string): Answered | undefined => read()[id],
+    /** null forgets it. */
+    set(id: string, a: Answered | null): void {
+      const { [id]: _, ...others } = read();
+      const newest = Object.entries(a ? { ...others, [id]: a } : others).slice(-50);
       try {
         store.setItem(REMEMBERED, JSON.stringify(Object.fromEntries(newest)));
       } catch {
@@ -80,17 +88,17 @@ function answered(store: AnswerStore, nowS: number) {
 }
 const fingerprint = async (link: string): Promise<string> => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(link))), (x) => x.toString(16).padStart(2, "0")).join("");
 
+const underway = new WeakMap<WalletCore, Map<string, Promise<LinkAnswer>>>();
+
 /**
  * Answer one link. The request runs through the same core as every other carrier, so the same handlers, the
- * same refusals and the same review screen apply. Throws only when the link itself cannot be used
- * (bad_request, unsupported_version, site_not_allowed); show that to the user, there is nobody to tell.
+ * same refusals and the same review screen apply. One link gets one answer, however often it arrives and in however many windows.
+ * Throws a ByowError for the user to read, when there is nobody else to tell: the link cannot be used, this wallet is busy with
+ * something else, or the answer reached nobody.
  */
 export async function answerLink(core: WalletCore, linkText: string, o: AnswerLinkOptions = {}): Promise<LinkAnswer> {
   const link = parseLink(linkText);
   if (link.kind !== "request") throw new ByowError("bad_request", "This link carries an answer, not a request.");
-  const doFetch = o.fetch ?? fetch;
-  const origin = deliveryOrigin(link);
-  const nowS = Math.floor((o.now ?? Date.now)() / 1000);
 
   // On the same device a browser says which page sent the user here. A page that sends users to sign for some OTHER origin is the shape of a
   // phishing link, so refuse it. No referrer (a QR, a pasted link) proves nothing, and neither does one that is not a web page (an app).
@@ -100,35 +108,76 @@ export async function answerLink(core: WalletCore, linkText: string, o: AnswerLi
     if (from && /^https?:$/.test(from.protocol) && from.origin !== to) throw new ByowError("site_not_allowed", `This link was opened from ${from.origin} but sends the user back to ${to}.`);
   }
 
-  const done = answered(o.answers ?? defaultStore(), nowS);
+  // A phone can deliver one tap twice, and a person can scan again while the first is still on the screen: they share its answer.
   const id = await fingerprint(linkText.slice(linkText.indexOf("byow:")).trim());
+  const mine = underway.get(core) ?? new Map<string, Promise<LinkAnswer>>();
+  underway.set(core, mine);
+  const first = mine.get(id);
+  if (first) return { ...(await first), again: true };
+  const answer = answerOnce(core, link, id, o).finally(() => mine.delete(id));
+  mine.set(id, answer);
+  return answer;
+}
+
+async function answerOnce(core: WalletCore, link: RequestLink, id: string, o: AnswerLinkOptions): Promise<LinkAnswer> {
+  const doFetch = o.fetch ?? fetch;
+  const nowS = Math.floor((o.now ?? Date.now)() / 1000);
+  const until = link.expires ?? nowS + DAY;
+  const done = answered(o.answers ?? defaultStore(), nowS);
+  const repeat = async (before: Answered): Promise<LinkAnswer> => {
+    if (!before.response) throw new ByowError("busy", "This request is being answered in another window of this wallet. If that window is gone, look whether it went through before you start again.");
+    return { ...(await send(link, before.response, doFetch, o, true)), again: true };
+  };
   const before = done.get(id);
-  if (before) return { ...(await send(link, before, doFetch, o, true)), again: true };
+  if (before) return repeat(before);
+
+  // Only the window that has the link signs, and only it answers. It is taken when the user says yes, and at the latest before anything is sent.
+  let taken = false;
+  const claim = (): boolean => {
+    if (!taken && !done.get(id)) {
+      done.set(id, { until });
+      taken = true;
+    }
+    return taken;
+  };
 
   let message: unknown = link.request;
   if (link.mailbox) message = await fetchRequest(link, doFetch, o);
 
-  const expired = link.expires !== undefined && nowS > link.expires;
-  const requestId = (message as { id?: unknown } | undefined)?.id;
+  const origin = deliveryOrigin(link);
   const to = deliveryOf(link);
-  const response = expired
-    ? typeof requestId === "string"
-      ? rpcError(requestId, { code: "expired", message: "This request has expired." })
-      : null
-    : (
-        await core.handle(message, {
-          origin,
-          originProof: origin ? "delivery" : "none",
-          carrier: "link",
-          ...(to ? { link: to } : {}),
-          ...(o.signal ? { signal: o.signal } : {}),
-          ...(link.expires === undefined ? {} : { expires: link.expires }),
-        })
-      ).response;
+  let response: RpcResponse | null;
+  if (link.expires !== undefined && nowS > link.expires) {
+    const requestId = (message as { id?: unknown } | undefined)?.id;
+    response = typeof requestId === "string" ? rpcError(requestId, { code: "expired", message: "This request has expired." }) : null;
+  } else {
+    const out = await core.handle(message, {
+      origin,
+      originProof: origin ? "delivery" : "none",
+      carrier: "link",
+      claim,
+      ...(to ? { link: to } : {}),
+      ...(o.signal ? { signal: o.signal } : {}),
+      ...(link.expires === undefined ? {} : { expires: link.expires }),
+    });
+    // Said to the user and not to the site, which would take it for the answer.
+    if (out.code === "busy" && !done.get(id)) throw new ByowError("busy", "This wallet is busy with another request. Finish that one, then open this link again.");
+    response = out.response;
+  }
+  if (!claim()) return repeat(done.get(id)!);
 
-  if (!response) return { response: null, delivered: "none" };
-  if ("result" in response) done.put(id, response, link.expires ?? nowS + DAY); // before it is sent: sending is what can fail
-  return send(link, response, doFetch, o);
+  const ok = response !== null && "result" in response;
+  try {
+    if (!response) return { response, delivered: "none" };
+    if (ok && !to && ((response as { result: unknown }).result as { submitted?: unknown } | null)?.submitted === false)
+      throw new ByowError("internal", "This was signed, but the network did not take it, and the link names nobody else to send it to. Look whether it went through before you try again.");
+    if (ok) done.set(id, { until, response }); // kept before it is sent, because sending is what can fail
+    const sent = await send(link, response, doFetch, o);
+    if (to) done.set(id, { until, response }); // the site has heard it, so a no is final too
+    return sent;
+  } finally {
+    if (!done.get(id)?.response) done.set(id, null); // nothing came of it: the link is as good as before
+  }
 }
 
 /** Get the request out of its mailbox. Throws only a ByowError, with words for the user. */

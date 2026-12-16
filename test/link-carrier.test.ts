@@ -397,7 +397,7 @@ describe("SECURITY: one link, one payment", () => {
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
-  it("the same for a return URL; a refusal is not remembered, and neither is anything after the link has expired", async () => {
+  it("the same for a return URL; a refusal that the site has heard is final too, and nothing is remembered after the link has expired", async () => {
     const { core, submit, sign } = paying();
     let now = Date.now();
     const o = { answers: store(), now: () => now };
@@ -411,9 +411,160 @@ describe("SECURITY: one link, one payment", () => {
     sign.mockResolvedValueOnce(false);
     const three = link("three");
     expect((await answerLink(core, three, o)).response).toMatchObject({ error: { code: 4001 } });
-    expect((await answerLink(core, three, o)).again).toBeUndefined(); // the user may think again
+    expect(await answerLink(core, three, o)).toMatchObject({ again: true, response: { error: { code: 4001 } } }); // the site has moved on: a payment now is one nobody waits for
+    expect(submit).toHaveBeenCalledTimes(2);
     now += 3_600_000;
     expect((await answerLink(core, one, o)).response).toMatchObject({ error: { code: 4302 } });
+  });
+
+  /** A wallet whose reviews stay open until the test presses a button. Windows of one wallet share `answers`. */
+  const patient = (answers: AnswerStore, submit = vi.fn(async () => ({ accepted: true }))) => {
+    const reviews: ((yes: boolean) => void)[] = [];
+    let sequence = 7;
+    const core = createWalletCore({
+      info: { name: "W", chains: ["xrpl:1"] },
+      onError: () => {},
+      ...xrplHandlers({ signer: seedSigner(SEED), network: { fill: async () => ({ Fee: "12", Sequence: sequence++, LastLedgerSequence: 5000, ledgerIndex: 4900 }), submit }, review: { connect: async () => true, sign: () => new Promise<boolean>((res) => reviews.push(res)) } }),
+    });
+    const open = (link: string, doFetch?: typeof fetch) => answerLink(core, link, { answers, retryMs: 1, ...(doFetch ? { fetch: doFetch } : {}) });
+    const asked = (n: number) => vi.waitFor(() => expect(reviews).toHaveLength(n));
+    return { core, submit, reviews, open, asked };
+  };
+  const payLink = (id: string, over: object = {}) => formatRequestLink({ request: { jsonrpc: "2.0", id, method: "xrpl_signTransaction", params: { chain: "xrpl:1", tx_json: PAY } }, returnUrl: `${SITE}/return`, ...over });
+  const atMailbox = async () => {
+    const doFetch = mailboxFetch();
+    let link = "";
+    const site = new ByowWallet(mailboxCarrier({ mailbox: `${SITE}/byow`, fetch: doFetch, retryMs: 5, onLink: (l) => (link = l) }), { profiles: [xrplVerified({ origin: SITE })] });
+    const paid = site.request("xrpl_signTransaction", { chain: "xrpl:1", tx_json: PAY });
+    paid.catch(() => {});
+    await vi.waitFor(() => expect(link).not.toBe(""));
+    return { doFetch, link, paid };
+  };
+
+  it("one tap delivered twice, as phones do, is one request: one review, one payment, and the site hears about the payment", async () => {
+    const { doFetch, link, paid } = await atMailbox();
+    const w = patient(store());
+    const both = [w.open(link, doFetch), w.open(link, doFetch)];
+    await w.asked(1);
+    both.push(w.open(link, doFetch)); // and a person who scans again while it is on the screen
+    await new Promise((r) => setTimeout(r, 20));
+    expect(w.reviews).toHaveLength(1);
+    w.reviews[0]!(true);
+    const [first, second, third] = await Promise.all(both);
+    expect(first).toMatchObject({ delivered: "mailbox", response: { result: { submitted: true } } });
+    for (const again of [second, third]) expect(again).toEqual({ ...first, again: true });
+    await expect(paid).resolves.toMatchObject({ submitted: true });
+    expect(w.submit).toHaveBeenCalledTimes(1);
+  });
+
+  it("two windows of one wallet, both showing it: whichever is approved first pays, and the other sends the same answer", async () => {
+    const { doFetch, link, paid } = await atMailbox();
+    const answers = store();
+    const [a, b] = [patient(answers), patient(answers)];
+    const [inA, inB] = [a.open(link, doFetch), b.open(link, doFetch)];
+    await Promise.all([a.asked(1), b.asked(1)]);
+    a.reviews[0]!(true);
+    const first = await inA;
+    b.reviews[0]!(true);
+    expect(await inB).toMatchObject({ again: true, response: first.response });
+    expect([a.submit.mock.calls.length, b.submit.mock.calls.length]).toEqual([1, 0]);
+    await expect(paid).resolves.toMatchObject({ submitted: true });
+  });
+
+  it("a no that the site has heard stands, whatever another window is told afterwards", async () => {
+    const answers = store();
+    const [a, b] = [patient(answers), patient(answers)];
+    const link = payLink("no");
+    const [inA, inB] = [a.open(link), b.open(link)];
+    await Promise.all([a.asked(1), b.asked(1)]);
+    a.reviews[0]!(false);
+    const no = await inA;
+    expect(no.response).toMatchObject({ error: { code: 4001 } });
+    b.reviews[0]!(true);
+    expect(await inB).toMatchObject({ again: true, response: no.response });
+    expect(b.submit).not.toHaveBeenCalled();
+  });
+
+  it("while one window is paying, another can neither pay nor say no", async () => {
+    const answers = store();
+    let sent = (_: { accepted: boolean }) => {};
+    const a = patient(answers, vi.fn(() => new Promise<{ accepted: boolean }>((res) => (sent = res))));
+    const [b, c] = [patient(answers), patient(answers)];
+    const link = payLink("slow");
+    const [inA, inB, inC] = [a, b, c].map((w) => w.open(link));
+    await Promise.all([a.asked(1), b.asked(1), c.asked(1)]);
+    a.reviews[0]!(true);
+    await vi.waitFor(() => expect(a.submit).toHaveBeenCalled()); // on its way, and no answer yet
+    b.reviews[0]!(true);
+    c.reviews[0]!(false);
+    for (const other of [inB, inC]) await expect(other).rejects.toMatchObject({ code: "busy", message: expect.stringContaining("another window") });
+    await expect(patient(answers).open(link)).rejects.toMatchObject({ code: "busy" }); // and one that is opened now is not even shown
+    sent({ accepted: true });
+    expect(await inA).toMatchObject({ delivered: "return", response: { result: { submitted: true } } });
+    expect([b.submit.mock.calls.length, c.submit.mock.calls.length]).toEqual([0, 0]);
+  });
+
+  it("a wallet that is busy with something else says so to its user, and the link stays good", async () => {
+    const { doFetch, link, paid } = await atMailbox();
+    const w = patient(store());
+    const other = w.open(payLink("other"));
+    await w.asked(1);
+    await expect(w.open(link, doFetch)).rejects.toMatchObject({ code: "busy", message: expect.stringContaining("open this link again") });
+    w.reviews[0]!(true);
+    await other;
+    const now = w.open(link, doFetch);
+    await w.asked(2);
+    w.reviews[1]!(true);
+    expect(await now).toMatchObject({ delivered: "mailbox" });
+    await expect(paid).resolves.toMatchObject({ submitted: true }); // the site was never told "busy"
+  });
+
+  it("nothing is used up by a no that never arrived, or a signature that failed", async () => {
+    const { doFetch: real, link, paid } = await atMailbox();
+    let down = true;
+    const doFetch = ((u: RequestInfo | URL, init?: RequestInit) => (down && init?.method === "POST" ? Promise.reject(new TypeError("Failed to fetch")) : real(u, init))) as typeof fetch;
+    const w = patient(store());
+    const no = w.open(link, doFetch);
+    await w.asked(1);
+    w.reviews[0]!(false);
+    await expect(no).rejects.toMatchObject({ code: "internal" }); // the site has not heard it
+    down = false;
+    const yes = w.open(link, doFetch);
+    await w.asked(2);
+    w.reviews[1]!(true);
+    expect((await yes).again).toBeUndefined();
+    await expect(paid).resolves.toMatchObject({ submitted: true });
+    // The key could not be used, and the link has nobody to tell: the user can try again.
+    const good = seedSigner(SEED);
+    const signTx = vi.fn(good.signTx).mockRejectedValueOnce(new Error("the device was unplugged"));
+    const core = createWalletCore({ info: { name: "W", chains: ["xrpl:1"] }, onError: () => {}, ...xrplHandlers({ signer: { ...good, signTx }, network: { fill: async () => ({ Fee: "12", Sequence: 7, LastLedgerSequence: 5000, ledgerIndex: 4900 }), submit: async () => ({ accepted: true }) }, review: { connect: async () => true, sign: async () => true } }) });
+    const o = { answers: store() };
+    const invoice = formatRequestLink({ request: { jsonrpc: "2.0", id: "i", method: "xrpl_signTransaction", params: { chain: "xrpl:1", tx_json: PAY } } });
+    expect(await answerLink(core, invoice, o)).toMatchObject({ delivered: "none", response: { error: { code: -32603 } } });
+    const second = await answerLink(core, invoice, o);
+    expect(second).toMatchObject({ delivered: "none", response: { result: { submitted: true } } });
+    expect(await answerLink(core, invoice, o)).toEqual({ ...second, again: true }); // an invoice is paid once
+  });
+
+  it("a payment that the network did not take, over a link with nowhere else to send it, is not reported as done", async () => {
+    const submit = vi.fn(async () => ({ accepted: false }));
+    const w = patient(store(), submit);
+    const invoice = formatRequestLink({ request: { jsonrpc: "2.0", id: "i", method: "xrpl_signTransaction", params: { chain: "xrpl:1", tx_json: PAY } } });
+    const first = w.open(invoice);
+    await w.asked(1);
+    w.reviews[0]!(true);
+    await expect(first).rejects.toMatchObject({ code: "internal", message: expect.stringContaining("did not take it") });
+    submit.mockResolvedValue({ accepted: true });
+    const second = w.open(invoice);
+    await w.asked(2);
+    w.reviews[1]!(true);
+    expect(await second).toMatchObject({ response: { result: { submitted: true } } });
+    // With a way back it is an ordinary answer: the site has the signed transaction, and can submit it.
+    submit.mockResolvedValue({ accepted: false });
+    const back = w.open(payLink("back"));
+    await w.asked(3);
+    w.reviews[2]!(true);
+    expect(await back).toMatchObject({ delivered: "return", response: { result: { submitted: false, tx_blob: expect.any(String) } } });
   });
 
   it("works where a page may keep nothing, and with what it finds there damaged", async () => {

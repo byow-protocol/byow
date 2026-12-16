@@ -2,7 +2,7 @@
 // wallet written against the kit, and a server that believes nothing it is told.
 import { chromium, firefox, webkit, type BrowserContext, type Browser, type Page, type BrowserType } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildExamples, freePort, hijacker, killServers, redirector, root, spawnServer } from "./harness.js";
+import { buildExamples, freePort, hijacker, killServers, redirector, root, spawnServer, visit } from "./harness.js";
 
 const all: [string, BrowserType][] = [["chromium", chromium], ["webkit", webkit], ["firefox", firefox]];
 const only = process.env.E2E_ENGINES?.split(",");
@@ -28,9 +28,7 @@ describe.each(engines)("%s", (name, type) => {
   afterAll(async () => void (await browser.close()));
   const fresh = async (query = "") => {
     await ctx?.close();
-    ctx = await browser.newContext();
-    page = await ctx.newPage();
-    await page.goto(results.siteUrl + "/" + query);
+    ({ ctx, page } = await visit(browser, results.siteUrl + "/" + query));
     await page.waitForSelector("#connect:not([disabled])");
   };
   const state = () => page.locator("#status").getAttribute("data-state");

@@ -6,7 +6,7 @@
 import { chromium, firefox, webkit, type Browser, type BrowserContext, type Page } from "playwright";
 import { parseTransaction, recoverTransactionAddress, keccak256, type Hex } from "viem";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildExamples, bundlePage, freePort, killServers, listen, spawnServer } from "./harness.js";
+import { buildExamples, bundlePage, freePort, killServers, listen, spawnServer, visit } from "./harness.js";
 
 const all = [
   ["chromium", () => chromium.launch({ channel: "chromium", ignoreDefaultArgs: ["--disable-popup-blocking"] })],
@@ -83,9 +83,7 @@ describe.each(engines)("%s", (name, launch) => {
 
   const open = async () => {
     await ctx?.close();
-    ctx = await browser.newContext();
-    page = await ctx.newPage();
-    await page.goto(`http://localhost:${app.port}/?wallet=${encodeURIComponent(`${walletUrl}/?mock=1`)}`);
+    ({ ctx, page } = await visit(browser, `http://localhost:${app.port}/?wallet=${encodeURIComponent(`${walletUrl}/?mock=1`)}`));
   };
   const result = async () => {
     await page.waitForFunction(() => document.getElementById("out")!.textContent !== "");
@@ -147,10 +145,7 @@ describe.each(engines)("%s", (name, launch) => {
 
   it("an extension people already have signs in to a site that speaks BYOW, and is moved to the XRPL EVM first", async () => {
     await ctx?.close();
-    ctx = await browser.newContext();
-    await ctx.addInitScript(extension);
-    page = await ctx.newPage();
-    await page.goto(`${siteUrl}/`);
+    ({ ctx, page } = await visit(browser, `${siteUrl}/`, extension));
     await page.waitForSelector("#connect:not([disabled])");
     await page.click("#here button:has-text('Some Extension')");
     await page.waitForSelector('#status[data-state="connected"]', { state: "attached" });

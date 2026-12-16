@@ -45,15 +45,19 @@ export interface HandlerContext {
   expires?: number;
   /** By link only: the address the answer goes to. A sign-in has to say it, so that it cannot pass for one made on the site itself. */
   link?: string;
+  /** By link only: take the link for this window. False when another window of this wallet has it. assertWanted calls it. */
+  claim?: () => boolean;
 }
 
 /**
  * Call this after the user approves and before anything is signed. A person can take longer to decide than a link
- * lives: by then the site has reported failure, and a payment signed now is one nobody is waiting for.
+ * lives: by then the site has reported failure, and a payment signed now is one nobody is waiting for. And one link can be
+ * open in two windows: the first to be approved has it, and the other must not sign.
  */
-export function assertWanted(ctx: Pick<HandlerContext, "signal" | "expires">, now: () => number = Date.now): void {
+export function assertWanted(ctx: Pick<HandlerContext, "signal" | "expires" | "claim">, now: () => number = Date.now): void {
   if (ctx.expires !== undefined && Math.floor(now() / 1000) > ctx.expires) throw new ByowError("expired", "This request expired before it was approved.");
   if (ctx.signal.aborted) throw new ByowError("user_rejected", "The wallet was closed before the request was approved.");
+  if (ctx.claim?.() === false) throw new ByowError("busy", "Another window of this wallet has this request.");
 }
 
 export type Handler = (params: Record<string, unknown>, ctx: HandlerContext) => unknown | Promise<unknown>;
@@ -94,6 +98,7 @@ export interface Asker {
   expires?: number;
   /** By link only: the address the answer goes to. */
   link?: string;
+  claim?: () => boolean;
   /** The carrier's context is used up (a popup document that already answered): refuse UI requests with `busy`. */
   spent?: boolean;
   /** Called when a request is about to reach a handler, i.e. the user may be about to see something. */
@@ -180,6 +185,7 @@ export function createWalletCore(options: WalletCoreOptions): WalletCore {
           signal: asker.signal ?? NEVER,
           ...(asker.expires === undefined ? {} : { expires: asker.expires }),
           ...(asker.link === undefined ? {} : { link: asker.link }),
+          ...(asker.claim ? { claim: asker.claim } : {}),
         });
         return { response: rpcResult(req.id, result), spent: true, method: req.method };
       } catch (e) {

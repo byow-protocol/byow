@@ -39,3 +39,20 @@ browsers, headed mode.
 So in two engines a click is good for about five seconds, which leaves room for what viem and ethers do of their own before
 they ask a wallet (`test/e2e/evm.e2e.ts` runs both with the blockers on). Nothing is known about Safari, which is said to be
 the strictest, so the SDK opens the window inside the click and needs none of this.
+
+## Opener policies, measured 2026-12-16
+
+`node coop.mjs`: the site opens the wallet from a same-origin iframe, the wallet posts one message to its opener, and we see whether
+it is heard, with each value of `Cross-Origin-Opener-Policy` on one side at a time.
+
+| Sent by | Value | Chromium 151 | WebKit 26.5 | Firefox 153 |
+|---|---|---|---|---|
+| the wallet | none, `unsafe-none` | heard | heard | heard |
+| the wallet | `same-origin-allow-popups` | **cut off** | **cut off** | **cut off** |
+| the wallet | `noopener-allow-popups` | **cut off** | **cut off** | heard |
+| the wallet | `same-origin` | **cut off** | **cut off** | **cut off** |
+| the site | none, `unsafe-none`, `same-origin-allow-popups`, `noopener-allow-popups` | heard | heard | heard |
+| the site | `same-origin` | **cut off** | **cut off** | **cut off** |
+
+The spec used to forbid only `same-origin` on the wallet's page. `same-origin-allow-popups` sounds as if it were made for this, and it is
+for the page that does the opening.

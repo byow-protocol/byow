@@ -29,8 +29,8 @@ const site = (core = wallet()) => new ByowWallet(direct(core, SITE), { profiles:
 const chain = createPublicClient({ transport: http(RPC) });
 const settled = async (check: () => Promise<PaymentCheck>): Promise<PaymentCheck> => {
   for (let i = 0; i < 40; i++) {
-    const r = await check();
-    if (r.ok || !r.pending) return r;
+    const r = await check().catch((e: Error) => console.log("   (the node could not be asked:", e.message + ")")); // which is not a no
+    if (r && (r.ok || !r.pending)) return r;
     await new Promise((done) => setTimeout(done, 1500));
   }
   throw new Error("no answer in a minute");
@@ -56,7 +56,7 @@ console.log("  ", token, sent.hash, "the chain says", await settled(() => checkP
 
 console.log("3. a smart account that exists: its owner signs, its contract answers");
 const deployed = await site().request("eth_sendTransaction", { chain: CHAIN, tx: { data: concat([TEST_ACCOUNT, pad(me.address as Hex)]) } });
-const contract = (await chain.waitForTransactionReceipt({ hash: deployed.hash as Hex })).contractAddress!;
+const contract = (await chain.waitForTransactionReceipt({ hash: deployed.hash as Hex, confirmations: 3 })).contractAddress!; // several nodes answer at this URL, and not all of them know at once
 const again = newChallenge();
 const smart = await site(wallet({ ...signer, getAccount: async () => ({ address: contract, contract: true }) })).connect({ chains: [CHAIN], challenge: again });
 const judge = async (p: typeof profile) => (await verifyAccount(smart, { profiles: [p], chains: [CHAIN], challenge: again })).ok;

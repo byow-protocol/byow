@@ -86,7 +86,7 @@ export interface SignInOptions {
   origin?: string | readonly string[];
   /**
    * Where your own links send their answers: your return page's URL, your mailbox's URL. A sign-in that came by any other link is refused,
-   * and with no list every one is, because anybody can make a link (SPEC 8.7). In the page the SDK knows which link it made.
+   * and with no list every one is, because anybody can make a link (SPEC 8.6). In the page the SDK knows which link it made.
    */
   links?: readonly string[];
   /** How old a proof may be. Default 600 seconds. */

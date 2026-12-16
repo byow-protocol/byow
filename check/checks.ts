@@ -50,6 +50,8 @@ const errCode = (res: any): string => {
 
 const toHex = (t: string) => Buffer.from(t, "utf8").toString("hex").toUpperCase();
 const NEVER_READY: Outcome = ["fail", "the wallet never said ready"];
+/** Nine times in ten it is the command line that is wrong, and not the wallet. */
+const noButton = (flag: string, css: string): Outcome => ["fail", `nothing that can be seen in the wallet window matches ${flag} ${css}. Look at the selector first. If it is right, the wallet did not put this request in front of the user`];
 
 const offers = (c: Ctx, m: string) => !!c.state.manifest?.methods.includes(m);
 const chainIn = (c: Ctx, family: string) => c.state.manifest?.chains.find((x) => chainFamily(x) === family);
@@ -309,7 +311,7 @@ const CHECKS: Check[] = [
       if (!(await c.s.open())) return NEVER_READY;
       await c.s.send(request("r1", f.connect, { chain: f.chain }));
       if (i.mode === "auto") {
-        if (!(await c.s.clickInWallet(i.reject))) return ["fail", `could not find ${i.reject} in the wallet window`];
+        if (!(await c.s.clickInWallet(i.reject))) return noButton("--reject", i.reject);
       } else i.say("Reject the request in the wallet window (the point of this step is a refusal).");
       const r = await c.s.wait({ id: "r1" }, i.mode === "auto" ? 4000 : MANUAL_WAIT_MS);
       if (!r && i.mode === "manual") return ["fail", "no answer within 5 minutes"];
@@ -326,7 +328,7 @@ const CHECKS: Check[] = [
         const challenge = "conformance" + Math.random().toString(36).slice(2, 12);
         await c.s.send(request("p1", f.connect, { chain: f.chain, challenge }));
         if (i.mode === "auto") {
-          if (!(await c.s.clickInWallet(i.approve))) return ["fail", `could not find ${i.approve} in the wallet window`];
+          if (!(await c.s.clickInWallet(i.approve))) return noButton("--approve", i.approve);
         } else i.say(`Approve the sign-in in the wallet window${offered(c).length > 1 ? ` (${f.chain})` : ""}.`);
         const r = (await c.s.wait({ id: "p1" }, i.mode === "auto" ? 6000 : MANUAL_WAIT_MS))?.data;
         if (!r && i.mode === "manual") return ["fail", "no answer within 5 minutes"];
@@ -353,7 +355,7 @@ const CHECKS: Check[] = [
             const params = h.params(f.chain, account!);
             await c.s.send(request("g1", h.method, params));
             if (i.mode === "auto") {
-              if (!(await c.s.clickInWallet(i.approve))) return ["fail", `could not find ${i.approve} in the wallet window`];
+              if (!(await c.s.clickInWallet(i.approve))) return noButton("--approve", i.approve);
             } else i.say(`Approve the request in the wallet window (${h.method} on ${f.chain}). Signed, it can do nothing.`);
             const r = (await c.s.wait({ id: "g1" }, i.mode === "auto" ? 8000 : MANUAL_WAIT_MS))?.data;
             if (errCode(r) === "unsupported_tx") return would.push(h.method), ["pass", "refused"]; // what a wallet signs is its own business

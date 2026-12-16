@@ -6,6 +6,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import type { Browser, BrowserContext, Page } from "playwright";
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -31,6 +32,26 @@ export function buildCheck(): void {
 export async function bundlePage(file: string): Promise<string> {
   const out = await build({ bundle: true, format: "iife", platform: "browser", target: "es2022", write: false, logLevel: "warning", entryPoints: [path.join(root, "test/e2e/pages", file)] });
   return out.outputFiles[0]!.text;
+}
+
+/**
+ * Open a page in a browser profile of its own, with `script` put into every page of it. On a busy machine a new profile in Firefox now and
+ * then never loads anything, whatever the page is (measured: 3 runs in 6 at a load of 30, none in 13 on an idle machine), so that one step is
+ * tried again in another. Nothing of ours has run by then.
+ */
+export async function visit(browser: Browser, url: string, script?: string): Promise<{ ctx: BrowserContext; page: Page }> {
+  for (let i = 1; ; i++) {
+    const ctx = await browser.newContext();
+    if (script !== undefined) await ctx.addInitScript(script);
+    const page = await ctx.newPage();
+    try {
+      await page.goto(url, { timeout: 10_000 });
+      return { ctx, page };
+    } catch (e) {
+      if (i === 3 || (e as Error).name !== "TimeoutError") throw e;
+      await ctx.close();
+    }
+  }
 }
 
 const children: ChildProcess[] = [];
