@@ -172,6 +172,27 @@ describe("transactions, against the SDK", () => {
     expect(signaturesFrom(new Uint8Array(4), 8)).toBeNull();
   });
 
+  it("SECURITY: refuses what it would otherwise read past: padding, conditions, leftovers", () => {
+    const u32 = (n: number) => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+    const read = (b: Uint8Array) => () => readTransaction(splitEnvelope(b));
+    const memo = fromBase64(buildPayment({ source: me.address, sequence: "1", destination: other.address, amount: "1", memo: "a" }))!;
+    const at = memo.findIndex((x, i) => x === 0x61 && memo[i - 1] === 1 && memo[i - 2] === 0); // "a", then three bytes of padding
+    const bent = memo.slice();
+    bent[at + 2] = 1;
+    expect(read(memo)).not.toThrow();
+    expect(read(bent)).toThrow(/padding/);
+
+    const plain = fromBase64(buildPayment({ source: me.address, sequence: "1", destination: other.address, amount: "1" }))!;
+    expect(read(Uint8Array.of(...plain.slice(0, -4), 0, 0, 0, 0, ...plain.slice(-4)))).toThrow(/something after/);
+
+    // 52 bytes of envelope type, source, fee and sequence number; then the conditions: a time limit (type 1, 16 bytes) as built.
+    const times = [...plain.slice(56, 72)];
+    const conditions = (gap: number, signers: number[]) => Uint8Array.of(...plain.slice(0, 52), ...u32(2), ...u32(1), ...times, ...u32(0), ...u32(0), ...new Uint8Array(8), ...u32(gap), ...signers, ...plain.slice(72));
+    expect(readTransaction(splitEnvelope(conditions(0, u32(0))))).toEqual(readTransaction(splitEnvelope(plain))); // the same limit, written the newer way
+    expect(read(conditions(5, u32(0)))).toThrow(/conditions/);
+    expect(read(conditions(0, [...u32(1), ...u32(0), ...new Uint8Array(32)]))).toThrow(/conditions/); // somebody else has to sign as well
+  });
+
   it("refuses an envelope made to be read two ways", () => {
     // A signed envelope whose signature ends in four zero bytes also looks like an unsigned one.
     const e = splitEnvelope(fromBase64(xdrOf("payment").xdr)!);
@@ -379,6 +400,17 @@ describe("checkSignedPayment", () => {
     expect(checkSignedPayment(xdrOf("payment").signed, want())).toEqual({ ok: true, hash: xdrOf("payment").hash, maxTime: 1797500000 });
     expect(checkSignedPayment(xdrOf("payment of a token").signed, want({ amount: "0.0000001", asset: { code: "USD", issuer: issuer.address }, memo: "invoice 42" })).ok).toBe(true);
     expect(checkSignedPayment(xdrOf("payment of a token with a long code").signed, want({ amount: "922337203685.4775807", asset: { code: "LongToken12", issuer: issuer.address }, memo: 18446744073709551615n })).ok).toBe(true);
+  });
+
+  it("SECURITY: refuses the invoice with something else behind it", async () => {
+    // One payment as built, and the same one twice: the operations are counted at byte 76 and begin at byte 80.
+    const one = fromBase64(buildPayment({ source: me.address, sequence: "1", destination: other.address, amount: "12.5", now: NOW }))!;
+    const op = one.slice(80, -8);
+    const two = Uint8Array.of(...one.slice(0, 76), 0, 0, 0, 2, ...op, ...op, ...one.slice(-8));
+    for (const [xdr, ok] of [[one, true], [two, false]] as const) {
+      const signed = (await ask(wallet().core, "stellar_signTransaction", { chain: CHAIN, xdr: toBase64(xdr) })).result.xdr;
+      expect(checkSignedPayment(signed, want())).toMatchObject(ok ? { ok } : { ok, reason: "not a single payment" });
+    }
   });
 
   it("refuses everything that is not", () => {

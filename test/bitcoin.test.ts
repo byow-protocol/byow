@@ -1,5 +1,5 @@
 // Bitcoin: signed messages against BIP-322's official vectors, and a wallet on the kit with each kind of one-key address.
-// Transactions it signs are also run through Bitcoin Core itself: experiments/live.
+// Transactions it signs have also been run through Bitcoin Core itself: experiments/chains.
 import { createHash } from "node:crypto";
 import { NETWORK, OutScript, SigHash, TEST_NETWORK, Transaction, p2pkh, p2sh, p2tr, p2wpkh, p2wsh, p2ms, WIF } from "@scure/btc-signer";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
@@ -9,7 +9,7 @@ import { ByowWallet, newChallenge, verifyAccount } from "../src/index.js";
 import { signInText } from "../src/signin.js";
 import { createWalletCore, type Review, type SignView } from "../src/wallet/index.js";
 import { BITCOIN, BITCOIN_CHAINS, BITCOIN_SIGNET, BITCOIN_TESTNET4, parseAddress } from "../src/bitcoin/address.js";
-import { readMessage, toSign, toSpendId } from "../src/bitcoin/bip322.js";
+import { fullSignature, hash160, readMessage, segwitHash, toSign, toSpendId } from "../src/bitcoin/bip322.js";
 import { bitcoin, combinePsbts, readPsbt, type BitcoinPsbtResult, type BitcoinSendResult } from "../src/bitcoin/profile.js";
 import { esploraNetwork, keySigner, type AddressKind } from "../src/bitcoin/signer.js";
 import { bitcoinVerified, checkPayment, checkSignedPsbt, checkSignedTransfer, keyMatches, verifyMessage, verifySignIn } from "../src/bitcoin/verify.js";
@@ -217,6 +217,30 @@ describe("verifySignIn", () => {
     expect(verifySignIn(await proofBy(OTHER_KEY), want())).toEqual({ ok: false, reason: "the signature does not verify" });
   });
 
+  it("SECURITY: nor for an address that shows only the hash of its key: the key a signature brings has to be that one", () => {
+    const message = "gm";
+    const by = (key: string, kind: "nested" | "old", highS = false) => {
+      const [pub, owner] = [secp256k1.getPublicKey(bytes(key)), secp256k1.getPublicKey(bytes(KEY))];
+      const address = kind === "nested" ? p2sh(p2wpkh(owner, NETWORK), NETWORK).address! : p2pkh(owner, NETWORK).address!;
+      const tx = toSign(message, parseAddress(address, BITCOIN)!.script);
+      const sign = (hash: Uint8Array) => {
+        const s = secp256k1.Signature.fromBytes(secp256k1.sign(hash, bytes(key), { prehash: false }));
+        return Uint8Array.of(...(highS ? new secp256k1.Signature(s.r, secp256k1.Point.Fn.ORDER - s.s) : s).toBytes("der"), SigHash.ALL);
+      };
+      if (kind === "nested") tx.updateInput(0, { finalScriptSig: Uint8Array.of(22, 0, 20, ...hash160(pub)), finalScriptWitness: [sign(segwitHash(tx, 0, hash160(pub), 0n)), pub] }, true);
+      else {
+        const signature = sign((tx as any).preimageLegacy(0, parseAddress(address, BITCOIN)!.script, SigHash.ALL));
+        tx.updateInput(0, { finalScriptSig: Uint8Array.of(signature.length, ...signature, pub.length, ...pub) }, true);
+      }
+      return verifyMessage(address, message, fullSignature(tx), { chain: BITCOIN }).ok;
+    };
+    for (const kind of ["nested", "old"] as const) {
+      expect(by(KEY, kind), kind).toBe(true);
+      expect(by(OTHER_KEY, kind), kind).toBe(false); // a perfect signature, by somebody else
+      expect(by(KEY, kind, true), kind).toBe(false); // the spelling the network does not pass on
+    }
+  });
+
   it("never throws at what a visitor sends", async () => {
     const good = await proofBy(KEY);
     for (const junk of [null, 5, "x", {}, { message: "a\nb", signature: "c" }, { ...good, signature: 5 }, { ...good, message: good.message + " " }]) expect(verifySignIn(junk, want()).ok).toBe(false);
@@ -264,13 +288,24 @@ describe("what the site checks", () => {
     expect(check({ psbt: asked })).toMatchObject({ ok: false, reason: "input 0 is not signed by this account" });
     expect(check(good, await addressOf(OTHER_KEY))).toMatchObject({ ok: false, reason: "none of the inputs is this account's" });
     expect(check({ ...good, txid: "00".repeat(32) })).toMatchObject({ ok: false, reason: expect.stringMatching(/txid/) });
-    expect(check({ ...good, tx: (await signed(build(49_000n))).tx }).ok).toBe(false);
+    const { tx, txid } = await signed(build(49_000n));
+    expect(check({ ...good, tx }).ok).toBe(false);
+    expect(check({ ...good, tx, txid })).toMatchObject({ ok: false, reason: "the finished transaction is not the one that was asked for" }); // the right PSBT beside another transaction
     expect(check({ psbt: "nope" }).ok).toBe(false);
     // With nobody named, it is still checked that the transaction is the one that was asked for.
     const profile = bitcoinVerified({ origin: SITE });
     expect(profile.parseResult("bip122_signPsbt", good, { chain: CHAIN, psbt: asked })).toMatchObject({ txid: good.txid });
     const changed = await signed(build(49_000n));
     expect(() => profile.parseResult("bip122_signPsbt", changed, { chain: CHAIN, psbt: asked })).toThrow(/changed the transaction/);
+  });
+
+  it("a message signed by an address other than the one that was asked for is refused, however good the signature", async () => {
+    const theirs = (await ask(wallet().core, "bip122_signMessage", { chain: CHAIN, message: "gm" })).result;
+    const parse = (account?: string) => bitcoinVerified({ origin: SITE }).parseResult("bip122_signMessage", theirs, { chain: CHAIN, message: "gm", ...(account ? { account } : {}) });
+    expect(parse()).toEqual(theirs);
+    expect(parse(theirs.address)).toEqual(theirs);
+    const another = await addressOf(OTHER_KEY);
+    expect(() => parse(another)).toThrow(/different address/);
   });
 
   it("a public key has to be the address's", async () => {

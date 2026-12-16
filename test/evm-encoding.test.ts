@@ -108,7 +108,8 @@ describe("RLP", () => {
     const bad = {
       "nothing": "0x",
       "a byte under 0x80 with a needless prefix": "0x8101",
-      "a long form for a short string": "0xb80100",
+      "a long form for a short string": "0xb8020102",
+      "a long form for a short list": "0xf8020102",
       "a long form whose length has a leading zero": "0xb90038" + "00".repeat(56),
       "a string shorter than it says": "0x820001".slice(0, -2),
       "a list shorter than it says": "0xc20000".slice(0, -2),
