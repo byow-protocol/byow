@@ -18,8 +18,17 @@ describe("byow-protocol, the SDK", () => {
     expect(sdk.name).toBe("byow-protocol");
     expect(Object.keys(sdk.dependencies).sort()).toEqual(["@noble/curves", "@noble/hashes"]);
     expect(sdk.bin).toBeUndefined();
-    expect(sdk.peerDependencies).toEqual({ xrpl: "^4.0.0 || ^5.0.0" });
-    expect(sdk.peerDependenciesMeta).toEqual({ xrpl: { optional: true } });
+    expect(sdk.peerDependencies).toEqual({ xrpl: "^4.0.0 || ^5.0.0", "@scure/btc-signer": "^2.0.0" });
+    expect(sdk.peerDependenciesMeta).toEqual({ xrpl: { optional: true }, "@scure/btc-signer": { optional: true } });
+  });
+
+  it("needs a chain library only for that chain: EVM and Stellar need none", () => {
+    const outside = (dir: string) => new Set(fs.readdirSync(path.join(root, dir)).flatMap((f) => [...fs.readFileSync(path.join(root, dir, f), "utf8").matchAll(/ from "([^".][^"]*)";/g)].map((m) => m[1]!.split("/").slice(0, m[1]!.startsWith("@") ? 2 : 1).join("/"))));
+    const noble = ["@noble/curves", "@noble/hashes"];
+    expect([...outside("src/evm")].sort()).toEqual(noble);
+    expect([...outside("src/stellar")].sort()).toEqual(noble);
+    expect([...outside("src/bitcoin")].sort()).toEqual([...noble, "@scure/btc-signer"]);
+    expect([...outside("src/xrpl")]).toEqual(["xrpl"]);
   });
 
   it("ships its build, the docs and the licence, and nothing of the checker", () => {

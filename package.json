@@ -100,6 +100,22 @@
       "types": "./dist/stellar/signer.d.ts",
       "default": "./dist/stellar/signer.js"
     },
+    "./bitcoin": {
+      "types": "./dist/bitcoin/profile.d.ts",
+      "default": "./dist/bitcoin/profile.js"
+    },
+    "./bitcoin/verify": {
+      "types": "./dist/bitcoin/verify.d.ts",
+      "default": "./dist/bitcoin/verify.js"
+    },
+    "./bitcoin/wallet": {
+      "types": "./dist/bitcoin/wallet.d.ts",
+      "default": "./dist/bitcoin/wallet.js"
+    },
+    "./bitcoin/signer": {
+      "types": "./dist/bitcoin/signer.d.ts",
+      "default": "./dist/bitcoin/signer.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -121,9 +137,13 @@
     "prepublishOnly": "npm run typecheck && npm test"
   },
   "peerDependencies": {
+    "@scure/btc-signer": "^2.0.0",
     "xrpl": "^4.0.0 || ^5.0.0"
   },
   "peerDependenciesMeta": {
+    "@scure/btc-signer": {
+      "optional": true
+    },
     "xrpl": {
       "optional": true
     }
