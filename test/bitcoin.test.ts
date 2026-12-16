@@ -690,6 +690,7 @@ describe("review findings, December 2026", () => {
     expect((await pay({ coins: async () => real.map((c) => c.coin), transaction })).r.error).toBeUndefined();
     for (const [why, over] of Object.entries({
       "a coin worth more than it says": { coins: async () => [{ ...real[0]!.coin, value: 45_000n }, { ...real[1]!.coin, value: 60_000n }], transaction },
+      "a transaction made up to say so": { coins: async () => [{ ...real[0]!.coin, value: 45_000n }, real[1]!.coin], transaction: async (_c: string, txid: string) => (txid === real[0]!.coin.txid ? made(address, [45_000n])[0]!.raw : raws.get(txid)!) },
       "another transaction": { coins: async () => real.map((c) => c.coin), transaction: async () => real[2]!.raw },
       "no transaction": { coins: async () => real.map((c) => c.coin), transaction: async () => "" },
       "a server that is down": { coins: async () => real.map((c) => c.coin), transaction: async () => { throw new Error("502"); } },
@@ -727,6 +728,17 @@ describe("review findings, December 2026", () => {
     const half = (await ask(theirs, "bip122_signPsbt", { chain: CHAIN, psbt: asked })).result.psbt as string;
     expect(check(honest.psbt, half)).toMatchObject({ ok: false, reason: expect.stringContaining("input 1") }); // their signature, dropped on the way
     expect(check((await answer(half)).r.result.psbt, half)).toEqual({ ok: true });
+    // A finished input needs only its coin, and may drop what helped to sign it. Somebody else's may drop nothing.
+    const finish = (psbt: string, i: number) => {
+      const t = readPsbt(psbt)!;
+      t.finalizeIdx(i);
+      return toBase64(t.toPSBT());
+    };
+    const typed = bent((t) => { for (const i of [0, 1]) t.updateInput(i, { sighashType: SigHash.ALL }, true); }, asked);
+    const signedTyped = (await answer(typed)).r.result.psbt as string;
+    expect(check(finish(signedTyped, 0), typed)).toEqual({ ok: true });
+    const bothSigned = (await ask(theirs, "bip122_signPsbt", { chain: CHAIN, psbt: signedTyped })).result.psbt as string;
+    expect(check(finish(bothSigned, 1), typed)).toMatchObject({ ok: false, reason: expect.stringContaining("input 1") });
     // With nobody named, something still has to be signed, and signed well.
     expect(checkSignedPsbt(asked, { psbt: asked }, { chain: CHAIN })).toMatchObject({ ok: false, reason: "the wallet signed nothing" });
     expect(checkSignedPsbt(asked, honest, { chain: CHAIN })).toEqual({ ok: true });
@@ -773,6 +785,18 @@ describe("review findings, December 2026", () => {
     const multi = p2wsh(p2ms(1, [pub]), TEST_NETWORK);
     const other = toBase64(build(multi.script).toPSBT());
     expect(checkSignedPsbt(other, { psbt: other }, { chain: CHAIN, account: multi.address! })).toMatchObject({ ok: false, reason: "input 0 is of a kind this check cannot read" });
+  });
+
+  it("a taproot signature covers every coin, so one that nobody described leaves it unread, and not an exception", async () => {
+    const me = await coinOf("taproot");
+    const tx = new Transaction({ allowUnknownInputs: true });
+    tx.addInput({ txid: "aa".repeat(32), index: 0, witnessUtxo: { script: me.script, amount: 60_000n } });
+    tx.addInput({ txid: "bb".repeat(32), index: 0 }); // whose, and worth what?
+    tx.addOutputAddress(SHOP, 59_000n, TEST_NETWORK);
+    const asked = toBase64(tx.toPSBT());
+    const t = readPsbt(asked)!;
+    t.updateInput(0, { tapKeySig: new Uint8Array(64).fill(1) }, true);
+    expect(checkSignedPsbt(asked, { psbt: toBase64(t.toPSBT()) }, { chain: CHAIN, account: me.address })).toEqual({ ok: false, reason: "input 0 is of a kind this check cannot read" });
   });
 
   it("accepts the short form of signature that wallets made for 3... addresses until 2026", () => {

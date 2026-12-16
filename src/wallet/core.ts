@@ -43,6 +43,8 @@ export interface HandlerContext {
   signal: AbortSignal;
   /** Unix seconds after which nobody is waiting for the answer (a link's expiry). See assertWanted. */
   expires?: number;
+  /** By link only: the address the answer goes to. A sign-in has to say it, so that it cannot pass for one made on the site itself. */
+  link?: string;
 }
 
 /**
@@ -90,6 +92,8 @@ export interface Asker {
   signal?: AbortSignal;
   /** Unix seconds after which the answer is no longer wanted. */
   expires?: number;
+  /** By link only: the address the answer goes to. */
+  link?: string;
   /** The carrier's context is used up (a popup document that already answered): refuse UI requests with `busy`. */
   spent?: boolean;
   /** Called when a request is about to reach a handler, i.e. the user may be about to see something. */
@@ -175,6 +179,7 @@ export function createWalletCore(options: WalletCoreOptions): WalletCore {
           ...(typeof chain === "string" ? { chain } : {}),
           signal: asker.signal ?? NEVER,
           ...(asker.expires === undefined ? {} : { expires: asker.expires }),
+          ...(asker.link === undefined ? {} : { link: asker.link }),
         });
         return { response: rpcResult(req.id, result), spent: true, method: req.method };
       } catch (e) {

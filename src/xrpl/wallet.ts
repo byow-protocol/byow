@@ -10,6 +10,7 @@ import { ByowError } from "../protocol.js";
 import type { HandlerSet } from "../wallet/combine.js";
 import { assertWanted, failure, type Handler } from "../wallet/core.js";
 import { problemRow, withNetwork, type ConnectView, type SignView } from "../wallet/review.js";
+import type { checkSignedTx } from "./verify.js";
 import {
   DEFAULT_TRANSACTIONS,
   XRPL_CONNECT,
@@ -85,6 +86,11 @@ export interface XrplWalletOptions {
    * back to the default whitelist (Payment and TrustSet). Throw unsupported_tx to refuse.
    */
   describe?: (tx: Record<string, unknown>, chain: string) => Row[] | undefined;
+  /**
+   * Reads what the signer returned before it leaves, so that a device or a library that signed something else is caught here. Pass
+   * `checkSignedTx` from byow-protocol/xrpl/verify: this file has no codec of its own to do it with.
+   */
+  check?: typeof checkSignedTx;
   /** The transaction types this wallet signs, for its manifest. Default: the default whitelist's. Set it when `describe` renders more. */
   transactions?: "*" | string[];
   /** Refuse to sign above this fee, whoever chose it. Default 100,000 drops (0.1 XRP, ~8,000x the base fee). */
@@ -113,6 +119,15 @@ export function xrplHandlers(o: XrplWalletOptions): HandlerSet {
   };
   const ok32 = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 1 && n <= UINT32_MAX;
 
+  const signTx = async (tx: Record<string, unknown>, chain: string, acct: { address: string; publicKey: string }): Promise<{ tx_blob: string; hash: string }> => {
+    const signed = await o.signer.signTx(tx, chain);
+    const c = o.check?.(tx, signed.tx_blob, { account: acct.address });
+    if (c && !c.ok) throw new Error(`the signer signed something else: ${c.reason}`);
+    if (c?.ok && String(c.tx.SigningPubKey).toUpperCase() !== acct.publicKey.toUpperCase()) throw new Error("the signer signed with another key than the account's");
+    if (c?.ok && c.hash !== signed.hash.toUpperCase()) throw new Error("the signer returned another transaction's hash");
+    return signed;
+  };
+
   const connect: Handler = async (params, ctx): Promise<ConnectResult> => {
     const p = validateConnectParams(params);
     if (!o.signer.chains.includes(p.chain)) throw new ByowError("unsupported_chain", `${p.chain} is not supported by this wallet.`, { supported: o.signer.chains });
@@ -124,8 +139,8 @@ export function xrplHandlers(o: XrplWalletOptions): HandlerSet {
     if (p.challenge === undefined) return { address, publicKey };
     // The wallet writes the origin it saw into the proof. The site never supplies it, so a proof cannot be
     // harvested by one site for use at another.
-    const tx = signInTransaction({ address, publicKey }, { origin: ctx.origin!, chain: p.chain, challenge: p.challenge, iat: Math.floor(now() / 1000) });
-    const { tx_blob } = await o.signer.signTx(tx, p.chain);
+    const tx = signInTransaction({ address, publicKey }, { origin: ctx.origin!, chain: p.chain, challenge: p.challenge, iat: Math.floor(now() / 1000), ...(ctx.link ? { link: ctx.link } : {}) });
+    const { tx_blob } = await signTx(tx, p.chain, { address, publicKey });
     return { address, publicKey, proof: tx_blob };
   };
 
@@ -163,7 +178,7 @@ export function xrplHandlers(o: XrplWalletOptions): HandlerSet {
       if (full.Fee === undefined) full.Fee = fill.Fee;
       if (full.LastLedgerSequence === undefined) full.LastLedgerSequence = fill.LastLedgerSequence;
       if (full.NetworkID === undefined && fill.NetworkID !== undefined) {
-        if (!ok32(fill.NetworkID) || (networkIdFor(p.chain) ?? fill.NetworkID) !== fill.NetworkID) nonsense("another network's NetworkID");
+        if (networkIdFor(p.chain) !== fill.NetworkID) nonsense("another network's NetworkID");
         full.NetworkID = fill.NetworkID;
       }
     };
@@ -198,7 +213,7 @@ export function xrplHandlers(o: XrplWalletOptions): HandlerSet {
     if (p.account && p.account !== acct.address) throw new ByowError("wrong_account", "The wallet's account is not the one the site asked for.");
     if (problem) throw problem;
 
-    const signed = await o.signer.signTx(full, p.chain);
+    const signed = await signTx(full, p.chain, acct);
     const result: SignResult = { tx_blob: signed.tx_blob, hash: signed.hash, submitted: false };
     if (!willSubmit) return result;
     // The signed transaction goes back to the site whatever happens next: the same blob is the same transaction,

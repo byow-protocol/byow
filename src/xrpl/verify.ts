@@ -10,8 +10,9 @@
 // `xrplVerified`); signature, canonical form and the transaction ID are all checked through it.
 import { deriveAddress, hashes, verifyKeypairSignature } from "xrpl";
 import { ByowError, type Profile } from "../protocol.js";
-import { NOT_OWN_KEY, checkAge, expectedOrigin, ownOrigins, wrongOrigin } from "../signin.js";
+import { NOT_OWN_KEY, checkAge, expectation, signedFor, wrongOrigin, type SignInOptions } from "../signin.js";
 import { assertCodec, defaultCodec, type Codec, type CodecChoice } from "./codec.js";
+import { isShallow } from "./depth.js";
 import { ledger, type LedgerSource } from "./ledger.js";
 import { CHALLENGE_RE, SIGN_IN_MEMO_TYPE_HEX, WALLET_FILLS, XRPL_CONNECT, XRPL_SIGN, xrpl, type ConnectResult, type SignResult } from "./profile.js";
 import { signedTxId } from "./sha512.js";
@@ -27,6 +28,7 @@ type Tx = Record<string, unknown>;
 /** Decode a blob and insist it is the canonical serialization, so the hash we compute is the one the ledger uses. */
 function decodeCanonical(blob: string, codec: Codec): Tx | string {
   if (typeof blob !== "string" || blob.length > 400_000 || !/^[0-9A-Fa-f]+$/.test(blob) || blob.length % 2 !== 0) return "not hex";
+  if (!isShallow(Uint8Array.from({ length: blob.length / 2 }, (_, i) => parseInt(blob.slice(i * 2, i * 2 + 2), 16)))) return "does not decode";
   try {
     const tx = codec.decode(blob) as Tx;
     // A blob with the same fields in another order decodes and verifies but hashes differently.
@@ -84,16 +86,19 @@ export type SignInCheck =
       masterKey: boolean;
       /** When the wallet says it signed, unix seconds. */
       iat: number;
+      /** Where the answer went, when the sign-in came by link. */
+      link?: string;
     }
   | { ok: false; reason: string };
 
 export interface SignInExpectation {
   /**
-   * The origin YOU serve (or, for a link through a mailbox on another host, that mailbox's origin). Never read it
-   * from the request. A site served on several origins (an apex and its www) lists them all: a proof for any of
-   * its own origins is a proof for this site.
+   * The origin YOU serve. Never read it from the request. A site served on several origins (an apex and its www) lists them all: a
+   * proof for any of its own origins is a proof for this site.
    */
   origin: string | readonly string[];
+  /** Where YOUR links send their answers: your return page's URL, your mailbox's URL. Absent: you take no sign-ins by link (SPEC 8.7). */
+  links?: readonly string[];
   chain: string;
   /** The nonce YOU issued. Single use: delete it before you call this. */
   challenge: string;
@@ -146,7 +151,9 @@ export function verifySignIn(proof: string, want: SignInExpectation): SignInChec
     return no("statement does not parse");
   }
   if (typeof s !== "object" || s === null || Array.isArray(s)) return no("statement is not an object");
-  if (typeof s.origin !== "string" || !ownOrigins(want.origin).includes(s.origin)) return no(wrongOrigin(s.origin, want.origin));
+  const who = signedFor(s.link ?? s.origin, want);
+  if ("reason" in who) return no(who.reason);
+  if (who.origin !== s.origin || (s.link === undefined) !== (who.link === undefined)) return no(wrongOrigin(s.origin, want.origin));
   if (s.chain !== want.chain) return no("signed for a different chain");
   if (s.challenge !== want.challenge) return no("signed for a different challenge");
   const iat = s.iat;
@@ -160,7 +167,7 @@ export function verifySignIn(proof: string, want: SignInExpectation): SignInChec
     if (!masterKey && want.allowOtherKeys !== true) {
       return no(NOT_OWN_KEY);
     }
-    return { ok: true, address: tx.Account, publicKey: tx.SigningPubKey.toUpperCase(), masterKey, iat };
+    return { ok: true, address: tx.Account, publicKey: tx.SigningPubKey.toUpperCase(), masterKey, iat, ...(who.link ? { link: who.link } : {}) };
   } catch {
     return no("signature check failed");
   }
@@ -271,6 +278,8 @@ export interface PaymentExpectation {
   /** 32 bytes of hex: the other way to bind a payment to an invoice (SPEC 14). */
   invoiceId?: string;
   maxFeeDrops?: bigint;
+  /** Fields you asked for that the invoice does not name, such as "Memos". Anything else that is there is refused. */
+  extraFields?: readonly string[];
   /** The definitions to decode with. Default xrpl.js's, which read every Payment, Xahau's included. */
   codec?: Codec;
 }
@@ -300,6 +309,9 @@ export function checkSignedPayment(txBlob: string, want: PaymentExpectation): Tx
   if (want.sourceTag !== undefined && tx.SourceTag !== want.sourceTag) return no("wrong SourceTag");
   if (want.invoiceId !== undefined && (typeof tx.InvoiceID !== "string" || tx.InvoiceID.toUpperCase() !== want.invoiceId.toUpperCase())) return no("wrong InvoiceID");
   for (const k of ["Paths", "SendMax", "DeliverMin"]) if (k in tx) return no(`${k} is present (partial or cross-currency payment)`);
+  // A tag nobody asked for can make it a payment to somebody else at the same address.
+  const named = ["TransactionType", "Destination", "Amount", "Flags", ...WALLET_FILLS, ...(want.destinationTag === undefined ? [] : ["DestinationTag"]), ...(want.sourceTag === undefined ? [] : ["SourceTag"]), ...(want.invoiceId === undefined ? [] : ["InvoiceID"]), ...(want.extraFields ?? [])];
+  for (const k of Object.keys(tx)) if (!named.includes(k)) return no(`${k} is present, and the invoice does not name it (extraFields is for what you asked for yourself)`);
   if (flagBits(tx.Flags) & 0x00020000) return no("tfPartialPayment is set");
   const amt = tx.Amount;
   if (typeof want.amount === "string") {
@@ -345,11 +357,7 @@ export async function checkPayment(hash: string, want: PaymentExpectation & { ch
 // ---------------------------------------------------------------------------------------------
 // The checking profile: the XRPL profile, plus these checks run on every answer in the page.
 
-export interface XrplVerifiedOptions {
-  /** The origin(s) a proof must name. Default: this page's. A server has to say. */
-  origin?: string | readonly string[];
-  /** How old a proof may be. Default 600 seconds. */
-  maxAgeSeconds?: number;
+export interface XrplVerifiedOptions extends SignInOptions {
   /**
    * How Xahau's own transaction types are read (ClaimReward, SetHook, URITokenMint, ...): a codec built with Xahau's
    * definitions, or a function that returns one for a chain id (undefined means xrpl.js's). A site that signs only
@@ -385,25 +393,23 @@ export function xrplVerified(opts: XrplVerifiedOptions = {}): Profile {
   return {
     ...xrpl,
     verifies: true,
-    parseResult(method, result, params) {
+    parseResult(method, result, params, via) {
       if (method === XRPL_CONNECT) {
         const r = xrpl.parseResult(method, result, params) as ConnectResult;
         // A proof nobody asked for is bound to no nonce of ours: drop it rather than hand on something unverified.
         if (params.challenge === undefined || r.proof === undefined) return { address: r.address, publicKey: r.publicKey };
         const codec = codecFor(String(params.chain));
         const check = verifySignIn(r.proof, {
-          origin: expectedOrigin(opts.origin),
-          chain: String(params.chain),
-          challenge: String(params.challenge),
+          ...expectation(opts, params, via),
           ...(opts.accountRoot ? { allowOtherKeys: true } : {}), // the ledger is asked just below
-          ...(opts.maxAgeSeconds === undefined ? {} : { maxAgeSeconds: opts.maxAgeSeconds }),
           ...(codec === undefined ? {} : { codec }),
         });
-        if (!check.ok) return fail(check.reason);
+        if (!check.ok) return fail(check.reason === NOT_OWN_KEY ? `${NOT_OWN_KEY}: pass { accountRoot }` : check.reason);
         if (check.address !== r.address || check.publicKey !== r.publicKey) return fail("the proof is for a different account than the one returned");
-        if (!opts.accountRoot) return r;
+        const account = { ...r, ...(check.link ? { link: check.link } : {}) };
+        if (!opts.accountRoot) return account;
         return Promise.resolve(opts.accountRoot(check.address, String(params.chain))).then((root) =>
-          keyMayActForAccount(check.address, check.publicKey, root) ? r : fail("the ledger does not let this key act for this account"),
+          keyMayActForAccount(check.address, check.publicKey, root) ? account : fail("the ledger does not let this key act for this account"),
         );
       }
       if (method === XRPL_SIGN) {

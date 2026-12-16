@@ -108,12 +108,15 @@ export function windowCarrier(walletUrl: string | URL, options: WindowOptions = 
 
   /** Must run synchronously inside the user's click: any await before window.open and browsers block it. */
   const openPopup = (): { win: Window; host: Window; isolation: Isolation } => {
+    if (opts.isolateOpener) prepareByow(); // again: the page may have replaced everything in it since
+    // Opening the same address in the same window, with a fragment, only moves the fragment: the wallet would not load, and never speak.
+    const name = url.hash ? "byow-" + newId().slice(0, 12) : windowName;
     const via = opts.isolateOpener ? sharedFrame?.contentWindow : null;
     if (via) {
-      const win = via.open(url.href, windowName, opts.windowFeatures);
+      const win = via.open(url.href, name, opts.windowFeatures);
       if (win) return { win, host: via, isolation: CONTAINED_ENGINE ? "contained" : "top-reachable" };
     }
-    const win = window.open(url.href, windowName, opts.windowFeatures);
+    const win = window.open(url.href, name, opts.windowFeatures);
     if (!win) throw new ByowError("popup_blocked", "The browser blocked the wallet window. Open it from a click.");
     return { win, host: window, isolation: "none" };
   };

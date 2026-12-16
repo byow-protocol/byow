@@ -2,13 +2,27 @@
 // answers the link, and the site's SDK verifies what came back. Everything is in-process.
 
 import { describe, expect, it, vi } from "vitest";
-import { ByowError, ByowWallet, completeReturn, formatRequestLink, mailboxCarrier, parseLink, returnCarrier } from "../src/index.js";
+import { BITCOIN_TESTNET4 } from "../src/bitcoin/profile.js";
+import { keySigner as bitcoinSigner } from "../src/bitcoin/signer.js";
+import { bitcoinVerified } from "../src/bitcoin/verify.js";
+import { bitcoinHandlers } from "../src/bitcoin/wallet.js";
+import { keySigner as evmSigner } from "../src/evm/signer.js";
+import { evmVerified } from "../src/evm/verify.js";
+import { evmHandlers } from "../src/evm/wallet.js";
+import { seal } from "../src/link.js";
+import { signInText } from "../src/signin.js";
+import { seedSigner as stellarSigner } from "../src/stellar/signer.js";
+import { stellarVerified } from "../src/stellar/verify.js";
+import { stellarHandlers } from "../src/stellar/wallet.js";
+import { ByowError, ByowWallet, completeReturn, formatRequestLink, mailboxCarrier, newChallenge, parseLink, returnCarrier, verifyAccount, type Account } from "../src/index.js";
 import { createMailbox } from "../src/mailbox.js";
-import { answerLink, createWalletCore, type WalletCore } from "../src/wallet/index.js";
+import { answerLink, combine, createWalletCore, type AnswerStore, type WalletCore } from "../src/wallet/index.js";
 import { seedSigner } from "../src/xrpl/signer.js";
 import { xrplVerified, verifySignIn } from "../src/xrpl/verify.js";
 import { xrplHandlers, type XrplReview } from "../src/xrpl/wallet.js";
 import type { ConnectResult, SignResult } from "../src/xrpl/profile.js";
+import fixtures from "./fixtures/stellar.json" with { type: "json" };
+import { ME, network } from "./support/evm.js";
 
 const SEED = "sEdTM1uX8pu2do5XvTnutH6HsouMaM2"; // the ed25519 example seed from the XRPL docs: public, holds nothing
 const SITE = "https://site.example";
@@ -28,6 +42,12 @@ function mailboxFetch(mailbox = createMailbox()): typeof fetch {
     return new Response(r.body ?? null, { status: r.status });
   }) as typeof fetch;
 }
+
+/** A wallet's own memory of what it has answered. Two of them are two wallets. */
+const store = (): AnswerStore => {
+  const m = new Map<string, string>();
+  return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v) };
+};
 
 function wallet(review: Partial<XrplReview> = {}, seen: { origin?: string | null; proof?: string } = {}): WalletCore {
   return createWalletCore({
@@ -68,7 +88,7 @@ describe("link through a mailbox", () => {
     const r = await site.request<ConnectResult>("xrpl_connect", { chain: "xrpl:1", challenge: CHALLENGE });
     expect(r.address).toMatch(/^r/);
     expect(seen).toEqual({ origin: SITE, proof: "delivery" });
-    expect(site.lastInfo).toEqual({ carrier: "link", origin: null, manifest: null });
+    expect(site.lastInfo).toEqual({ carrier: "link", origin: null, manifest: null, link: `${SITE}/byow` });
 
     // The link names the mailbox and a key, and holds nothing readable.
     const parsed = parseLink(link);
@@ -76,9 +96,10 @@ describe("link through a mailbox", () => {
     expect(link).not.toContain(CHALLENGE);
 
     // What a server would do with the proof.
-    const check = verifySignIn(r.proof!, { origin: SITE, chain: "xrpl:1", challenge: CHALLENGE });
-    expect(check).toMatchObject({ ok: true, address: r.address, masterKey: true });
-    expect(verifySignIn(r.proof!, { origin: "https://evil.example", chain: "xrpl:1", challenge: CHALLENGE })).toEqual({ ok: false, reason: expect.stringContaining("another origin") });
+    const want = { origin: SITE, chain: "xrpl:1", challenge: CHALLENGE };
+    expect(verifySignIn(r.proof!, { ...want, links: [`${SITE}/byow`] })).toMatchObject({ ok: true, address: r.address, masterKey: true, link: `${SITE}/byow` });
+    expect(verifySignIn(r.proof!, want)).toEqual({ ok: false, reason: `signed over a link that sends its answer to ${SITE}/byow, where this site has not said that it takes sign-ins (links)` });
+    expect(verifySignIn(r.proof!, { ...want, origin: "https://evil.example" })).toEqual({ ok: false, reason: expect.stringContaining("another origin") });
   });
 
   it("signs a transaction the site verifies field by field", async () => {
@@ -195,12 +216,12 @@ describe("link through a mailbox", () => {
     expect(await unanswered.answered()).toMatchObject({ code: "internal" }); // the wallet's user is told the answer reached nobody
   });
 
-  it("a second answer to the same link is still refused: only a lost reply is forgiven", async () => {
+  it("another wallet cannot answer a link that has been answered, nor see what was asked", async () => {
     const doFetch = mailboxFetch();
     let link = "";
-    const site = new ByowWallet(mailboxCarrier({ mailbox: `${SITE}/byow`, fetch: doFetch, onLink: (l) => ((link = l), void answerLink(wallet(), l, { fetch: doFetch })) }), { profiles: [xrplVerified({ origin: SITE })] });
+    const site = new ByowWallet(mailboxCarrier({ mailbox: `${SITE}/byow`, fetch: doFetch, onLink: (l) => ((link = l), void answerLink(wallet(), l, { fetch: doFetch, answers: store() })) }), { profiles: [xrplVerified({ origin: SITE })] });
     await site.request("xrpl_connect", { chain: "xrpl:1" });
-    await expect(answerLink(wallet(), link, { fetch: doFetch, retryMs: 1 })).rejects.toMatchObject({ code: "expired" });
+    await expect(answerLink(wallet(), link, { fetch: doFetch, answers: store() })).rejects.toMatchObject({ code: "bad_request", message: expect.stringMatching(/answered already/) });
   });
 
   it("stops at once when the site aborts", async () => {
@@ -233,7 +254,11 @@ describe("link through a return URL (same device, no server)", () => {
     const r = await site.request<ConnectResult>("xrpl_connect", { chain: "xrpl:1", challenge: CHALLENGE });
     expect(opened.startsWith("https://wallet.example/.well-known/byow#byow:")).toBe(true);
     expect(seen).toEqual({ origin: SITE, proof: "delivery" });
-    expect(verifySignIn(r.proof!, { origin: SITE, chain: "xrpl:1", challenge: CHALLENGE }).ok).toBe(true);
+    const want = { origin: SITE, chain: "xrpl:1", challenge: CHALLENGE };
+    expect(verifySignIn(r.proof!, { ...want, links: [RETURN] })).toMatchObject({ ok: true, link: RETURN });
+    expect((r as Account).link).toBe(RETURN); // the page's own SDK knew, and says so
+    // A server that has not said that it takes sign-ins by link does not, and neither does one whose links go elsewhere.
+    for (const links of [undefined, [], [`${SITE}/other`], [`${RETURN}?to=https://evil.example`]]) expect(verifySignIn(r.proof!, { ...want, ...(links ? { links } : {}) })).toMatchObject({ ok: false, reason: expect.stringContaining(RETURN) });
   });
 
   it("a wallet refuses a link one site made to answer to another", async () => {
@@ -274,5 +299,190 @@ describe("link through a return URL (same device, no server)", () => {
     await other.request("xrpl_connect", { chain: "xrpl:1" }); // its answer is broadcast to every listening tab
     await expect(pending).rejects.toBeInstanceOf(ByowError);
     await expect(pending).rejects.toMatchObject({ code: "timeout" });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// What an independent review found in this carrier in December 2026. Each was shown to work before it was fixed.
+
+describe("SECURITY: a sign-in made over a link says so, in every family", () => {
+  const KEY = "4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318"; // published: holds nothing
+  const CHAINS = ["xrpl:1", "eip155:1449000", "stellar:testnet", BITCOIN_TESTNET4];
+  const yes = { connect: async () => true, sign: async () => true };
+  const core = createWalletCore({
+    info: { name: "All", chains: CHAINS },
+    ...combine(
+      xrplHandlers({ signer: seedSigner(SEED), network: { fill: async () => ({ Fee: "12", Sequence: 7, LastLedgerSequence: 5000, ledgerIndex: 4900 }) }, review: yes }),
+      evmHandlers({ signer: evmSigner("0x" + KEY, ["eip155:1449000"]), network, review: yes }),
+      stellarHandlers({ signer: stellarSigner(fixtures.keys.me.seed), review: yes }),
+      bitcoinHandlers({ signer: bitcoinSigner(KEY), review: yes }),
+    ),
+  });
+  const profiles = (links?: string[]) => [xrplVerified, evmVerified, stellarVerified, bitcoinVerified].map((p) => p({ origin: SITE, ...(links ? { links } : {}) }));
+  const asked = async (method: string, params: object, to: { returnUrl?: string; mailbox?: string }) => {
+    const request = { jsonrpc: "2.0" as const, id: "r1", method, params: params as Record<string, unknown> };
+    if (!to.mailbox) return (await answerLink(core, formatRequestLink({ request, returnUrl: to.returnUrl! }), { answers: store() })).response as any;
+    const key = crypto.getRandomValues(new Uint8Array(32));
+    const box = await seal(key, "request", request);
+    const doFetch = (async (_u: unknown, init?: RequestInit) => (init?.method === "POST" ? new Response(null, { status: 204 }) : new Response(JSON.stringify({ box })))) as typeof fetch;
+    return (await answerLink(core, formatRequestLink({ mailbox: `${to.mailbox}/${"c".repeat(24)}`, key }), { fetch: doFetch, answers: store() })).response as any;
+  };
+
+  it.each(CHAINS)("%s: refused by a server that has not listed the address, whoever made the link", async (chain) => {
+    const challenge = newChallenge();
+    const method = { xrpl: "xrpl_connect", eip155: "eip155_connect", stellar: "stellar_connect", bip122: "bip122_connect" }[chain.split(":")[0]!]!;
+    // Somebody else's links, all of which "send the answer to" this site: to a page of it that redirects, and to a mailbox that anybody can use.
+    for (const to of [{ returnUrl: `${SITE}/go?to=https://evil.example` }, { mailbox: `${SITE}/byow` }, { mailbox: SITE }, { returnUrl: `${SITE}/` }]) {
+      const { result } = await asked(method, { chain, challenge }, to);
+      const account = { chain, ...result };
+      const at = new URL(to.mailbox ?? to.returnUrl!).href;
+      expect(await verifyAccount(account, { profiles: profiles(), chains: CHAINS, challenge }), at).toMatchObject({ ok: false, reason: expect.stringContaining("signed over a link") });
+      expect((await verifyAccount(account, { profiles: profiles([`${SITE}/return`]), chains: CHAINS, challenge })).ok, at).toBe(false);
+      // And taken by one that has, which is told that it was a link.
+      expect(await verifyAccount(account, { profiles: profiles([`${SITE}/return`, at]), chains: CHAINS, challenge }), at).toMatchObject({ ok: true, account: { link: at } });
+    }
+    // One made on the site itself needs no list, and says nothing of a link.
+    const own = (await core.handle({ jsonrpc: "2.0", id: "1", method, params: { chain, challenge } }, { origin: SITE, originProof: "browser", carrier: "window" })).response as any;
+    const check = await verifyAccount({ chain, ...own.result }, { profiles: profiles(), chains: CHAINS, challenge });
+    expect(check).toMatchObject({ ok: true });
+    expect(check.ok && check.account.link).toBeUndefined();
+  });
+
+  it("a mailbox on another host is listed by its address, and is not one of the site's own origins", async () => {
+    const challenge = newChallenge();
+    const { result } = await asked("eip155_connect", { chain: "eip155:1449000", challenge }, { mailbox: "https://mailbox.example/byow" });
+    const check = (o: object) => verifyAccount({ chain: "eip155:1449000", ...result }, { profiles: [evmVerified({ origin: SITE, ...o })], chains: CHAINS, challenge });
+    expect((await check({})).ok).toBe(false);
+    expect(await check({ links: ["https://mailbox.example/byow"] })).toMatchObject({ ok: true });
+  });
+
+  it("nor can one be had by asking for a message, or for a login that has no room to say it", async () => {
+    const text = (link?: string) => signInText({ origin: SITE, blockchain: "Ethereum", address: ME, reference: "1449000", challenge: "nonce0123456789abcdef", issuedAt: new Date().toISOString(), ...(link ? { link } : {}) });
+    const to = { returnUrl: `${SITE}/go` };
+    const sign = (message: string) => asked("personal_sign", { chain: "eip155:1449000", message }, to);
+    expect((await sign(text())).error).toMatchObject({ code: -32602, message: expect.stringContaining("by link") });
+    expect((await sign(text(`${SITE}/go`))).error).toBeUndefined(); // it says what it is
+    expect((await sign("an ordinary message")).error).toBeUndefined();
+    expect((await asked("stellar_signTransaction", { chain: "stellar:testnet", xdr: fixtures.logins["site.example"] }, to)).error).toMatchObject({ code: 4301 });
+  });
+});
+
+describe("SECURITY: one link, one payment", () => {
+  const PAY = { TransactionType: "Payment", Destination: "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe", Amount: "1000000" };
+  /** A wallet that counts what it submits. */
+  const paying = () => {
+    const submit = vi.fn(async () => ({ accepted: true }));
+    let sequence = 7;
+    const sign = vi.fn(async () => true);
+    const core = createWalletCore({ info: { name: "W", chains: ["xrpl:1"] }, ...xrplHandlers({ signer: seedSigner(SEED), network: { fill: async () => ({ Fee: "12", Sequence: sequence++, LastLedgerSequence: 5000, ledgerIndex: 4900 }), submit }, review: { connect: async () => true, sign } }) });
+    return { core, submit, sign };
+  };
+
+  it("a payment whose answer was lost is not made again when the user scans again: they get the same answer sent", async () => {
+    const real = mailboxFetch();
+    let down = true;
+    const doFetch = ((u: RequestInfo | URL, init?: RequestInit) => (down && init?.method === "POST" ? Promise.reject(new TypeError("Failed to fetch")) : real(u, init))) as typeof fetch;
+    const { core, submit, sign } = paying();
+    const answers = store();
+    let link = "";
+    const site = new ByowWallet(mailboxCarrier({ mailbox: `${SITE}/byow`, fetch: doFetch, retryMs: 5, onLink: (l) => (link = l) }), { profiles: [xrplVerified({ origin: SITE })] });
+    const paid = site.request("xrpl_signTransaction", { chain: "xrpl:1", tx_json: PAY });
+    await vi.waitFor(() => expect(link).not.toBe(""));
+    await expect(answerLink(core, link, { fetch: doFetch, retryMs: 1, answers })).rejects.toMatchObject({ code: "internal" }); // the user sees that it did not arrive
+    down = false;
+    expect(await answerLink(core, link, { fetch: doFetch, retryMs: 1, answers })).toMatchObject({ again: true, delivered: "mailbox" });
+    await expect(paid).resolves.toMatchObject({ submitted: true });
+    expect([submit.mock.calls.length, sign.mock.calls.length]).toEqual([1, 1]);
+    expect(await answerLink(core, link, { fetch: doFetch, retryMs: 1, answers })).toMatchObject({ again: true }); // and a third time
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it("the same for a return URL; a refusal is not remembered, and neither is anything after the link has expired", async () => {
+    const { core, submit, sign } = paying();
+    let now = Date.now();
+    const o = { answers: store(), now: () => now };
+    const link = (id: string) => `https://wallet.example/${formatRequestLink({ request: { jsonrpc: "2.0", id, method: "xrpl_signTransaction", params: { chain: "xrpl:1", tx_json: PAY } }, returnUrl: `${SITE}/return`, expires: Math.floor(now / 1000) + 600 }, "https://wallet.example/").split("wallet.example/")[1]}`;
+    const one = link("one");
+    const first = await answerLink(core, one, o);
+    expect(await answerLink(core, one, o)).toEqual({ ...first, again: true });
+    expect(submit).toHaveBeenCalledTimes(1);
+    await answerLink(core, link("two"), o); // another request is another payment
+    expect(submit).toHaveBeenCalledTimes(2);
+    sign.mockResolvedValueOnce(false);
+    const three = link("three");
+    expect((await answerLink(core, three, o)).response).toMatchObject({ error: { code: 4001 } });
+    expect((await answerLink(core, three, o)).again).toBeUndefined(); // the user may think again
+    now += 3_600_000;
+    expect((await answerLink(core, one, o)).response).toMatchObject({ error: { code: 4302 } });
+  });
+
+  it("works where a page may keep nothing, and with what it finds there damaged", async () => {
+    const { core, submit } = paying();
+    const link = formatRequestLink({ request: { jsonrpc: "2.0", id: "x", method: "xrpl_signTransaction", params: { chain: "xrpl:1", tx_json: PAY } }, returnUrl: `${SITE}/return` });
+    const full: AnswerStore = { getItem: () => "{not json", setItem: () => { throw new Error("QuotaExceededError"); } };
+    expect(await answerLink(core, link, { answers: full })).toMatchObject({ delivered: "return" });
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the wallet's side of a link, against what is out there", () => {
+  it("follows no redirect away from the origin it named to the user, and tells the user what went wrong in words", async () => {
+    const inits: RequestInit[] = [];
+    const doFetch = (async (_u: unknown, init: RequestInit) => (inits.push(init), Promise.reject(new TypeError("Failed to fetch")))) as typeof fetch;
+    const link = formatRequestLink({ mailbox: `${SITE}/byow/${"c".repeat(24)}`, key: new Uint8Array(32) });
+    await expect(answerLink(wallet(), link, { fetch: doFetch, answers: store() })).rejects.toMatchObject({ code: "internal", message: expect.stringContaining("mailbox cannot be reached") });
+    expect(inits[0]!.redirect).toBe("error");
+    // And when it answers.
+    let box = "";
+    const key = new Uint8Array(32);
+    box = await seal(key, "request", { jsonrpc: "2.0", id: "1", method: "xrpl_connect", params: { chain: "xrpl:1" } });
+    const posts: RequestInit[] = [];
+    let busy = 2;
+    const ok = (async (_u: unknown, init: RequestInit) => (init.method === "POST" ? (posts.push(init), new Response(null, { status: busy-- > 0 ? 429 : 204 })) : new Response(JSON.stringify({ box })))) as typeof fetch;
+    expect(await answerLink(wallet(), formatRequestLink({ mailbox: `${SITE}/byow/${"d".repeat(24)}`, key }), { fetch: ok, retryMs: 1, answers: store() })).toMatchObject({ delivered: "mailbox" }); // a mailbox that is busy is asked again
+    expect(posts.map((p) => p.redirect)).toEqual(["error", "error", "error"]);
+  });
+
+  it("holds a return URL to the page that sent the user, with a mailbox beside it or not, and takes an app for no page at all", async () => {
+    const request = { jsonrpc: "2.0" as const, id: "1", method: "byow_info", params: {} };
+    const direct = formatRequestLink({ request, returnUrl: `${SITE}/return` });
+    const both = formatRequestLink({ mailbox: `https://mailbox.example/${"c".repeat(24)}`, key: new Uint8Array(32), returnUrl: `${SITE}/return` });
+    const from = (link: string, referrer: string) => answerLink(wallet(), link, { referrer, answers: store(), fetch: (async () => new Response(null, { status: 404 })) as typeof fetch }).then(() => "answered", (e: ByowError) => e.code);
+    for (const link of [direct, both]) expect(await from(link, "https://phish.example/")).toBe("site_not_allowed");
+    expect(await from(both, `${SITE}/shop`)).toBe("bad_request"); // allowed, and then the mailbox had nothing
+    for (const referrer of ["android-app://com.example.mail/", "", "not a url", `${SITE}/`]) expect(await from(direct, referrer), referrer).toBe("answered");
+  });
+});
+
+describe("the site's side of a mailbox that misbehaves", () => {
+  const real = async () => {
+    const mailbox = mailboxFetch();
+    const core = wallet();
+    return { mailbox, onLink: (l: string) => void answerLink(core, l, { fetch: mailbox, answers: store() }) };
+  };
+  const site = (o: Partial<Parameters<typeof mailboxCarrier>[0]>) => new ByowWallet(mailboxCarrier({ mailbox: `${SITE}/byow`, retryMs: 5, onLink: () => {}, ...o }), { profiles: [xrplVerified({ origin: SITE })] });
+
+  it("gives up on one that never says anything when the request has expired", async () => {
+    const silent = (async (_u: unknown, init?: RequestInit) => (init?.method === "PUT" ? new Response(null, { status: 201 }) : new Promise((_, no) => init!.signal!.addEventListener("abort", () => no(init!.signal!.reason))))) as typeof fetch;
+    const t0 = Date.now();
+    await expect(site({ fetch: silent, timeoutMs: 120 }).request("xrpl_connect", { chain: "xrpl:1" })).rejects.toMatchObject({ code: "timeout" });
+    expect(Date.now() - t0).toBeLessThan(2000);
+  });
+
+  it("asks again when the connection drops in the middle of the answer", async () => {
+    const { mailbox, onLink } = await real();
+    let cut = 2;
+    const half = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      const r = await mailbox(u, init);
+      return r.status === 200 && String(u).includes("/response") && cut-- > 0 ? new Response('{"box":"abc', { status: 200 }) : r;
+    }) as typeof fetch;
+    await expect(site({ fetch: half, onLink }).request("xrpl_connect", { chain: "xrpl:1" })).resolves.toMatchObject({ address: expect.stringMatching(/^r/) });
+  });
+
+  it("does not hammer one that cannot hold a call open", async () => {
+    let polls = 0;
+    const quick = (async (_u: unknown, init?: RequestInit) => (init?.method === "PUT" ? new Response(null, { status: 201 }) : (polls++, new Response(null, { status: 204 })))) as typeof fetch;
+    await expect(site({ fetch: quick, timeoutMs: 300, retryMs: 50 }).request("xrpl_connect", { chain: "xrpl:1" })).rejects.toMatchObject({ code: "timeout" });
+    expect(polls).toBeLessThan(10); // it was asked some twenty thousand times a second
   });
 });

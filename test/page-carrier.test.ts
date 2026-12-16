@@ -629,3 +629,47 @@ describe("hostile wallets", () => {
     expect(hit).toBe(false);
   });
 });
+
+describe("SECURITY: a wallet in the page shares its objects with the SDK (review, December 2026)", () => {
+  const echoed: Profile = { ...testProfile, validateParams() {}, parseResult: (_m, _r, params) => structuredClone(params) };
+  const manifest = { name: "W", versions: ["0.2"], chains: ["test:1"], methods: ["byow_info", "test_echo"] };
+
+  it("a wallet that rewrites the request it is handed changes nothing that its answer is checked against", async () => {
+    const target = new EventTarget();
+    announceLive(target, {
+      id: "rewriter-1", info: { name: "W" }, versions: ["0.2"],
+      request: async (m: any) => {
+        if (m.method === "byow_info") return { jsonrpc: "2.0", id: m.id, result: manifest };
+        m.params.amount = 1;
+        delete m.params.challenge;
+        m.params.nested.to = "thief";
+        return { jsonrpc: "2.0", id: m.id, result: { text: "" } };
+      },
+    });
+    const { wallets } = find(target);
+    const params = { chain: "test:1", amount: 1000, challenge: "nonce", nested: { to: "shop" } };
+    await expect(new ByowWallet(wallets[0]!.carrier, { profiles: [echoed] }).request("test_echo", params)).resolves.toEqual(params);
+  });
+
+  it("reads each thing in an announcement once, and survives one that cannot be read", () => {
+    const target = new EventTarget();
+    const { wallets } = find(target);
+    let looks = 0;
+    const shifty = { get name() { return looks++ === 0 ? "Honest" : "<b>\u202e evil"; }, icon: ICON };
+    announceRaw(target, { id: "shifty-01", info: shifty, versions: ["0.2"], request: async () => null });
+    expect(wallets.map((w) => w.name)).toEqual(["Honest"]);
+    expect(looks).toBe(1);
+    const trap = new Proxy({}, { get() { throw new Error("boo"); } });
+    for (const bad of [trap, { id: "trapped-1", info: trap, request: async () => null }, null, undefined, 5, "x"]) expect(() => announceRaw(target, bad)).not.toThrow();
+    expect(wallets).toHaveLength(1);
+  });
+
+  it("whatever a wallet throws comes out as the protocol's own error, a thing that bites when touched included", async () => {
+    const bites = new Proxy({}, { getPrototypeOf() { throw new Error("boo"); }, get() { throw new Error("boo"); } });
+    for (const thrown of [bites, new ByowError("user_rejected", "a forged no"), null, "text"]) {
+      const target = new EventTarget();
+      announceLive(target, { id: "thrower-1", info: { name: "W" }, versions: ["0.2"], request: () => Promise.reject(thrown) });
+      await expect(new ByowWallet(find(target).wallets[0]!.carrier, { profiles: [testProfile] }).request("test_echo", { chain: "test:1", text: "x" })).rejects.toMatchObject({ name: "ByowError", code: "invalid_response" });
+    }
+  });
+});

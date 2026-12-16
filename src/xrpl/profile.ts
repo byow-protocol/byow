@@ -75,11 +75,13 @@ export interface SignInStatement {
   challenge: string;
   /** Unix seconds, by the wallet's clock. */
   iat: number;
+  /** Where the answer goes, when the request came by link and not from a page that the browser vouched for. */
+  link?: string;
 }
 
 /** The unsigned sign-in transaction a wallet signs. Never submitted, and it could not apply if it were. */
 export function signInTransaction(account: { address: string; publicKey: string }, s: SignInStatement): Record<string, unknown> {
-  const statement = JSON.stringify({ origin: s.origin, chain: s.chain, challenge: s.challenge, iat: s.iat });
+  const statement = JSON.stringify({ origin: s.origin, chain: s.chain, challenge: s.challenge, iat: s.iat, ...(s.link === undefined ? {} : { link: s.link }) });
   return {
     TransactionType: "AccountSet",
     Account: account.address,

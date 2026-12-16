@@ -96,18 +96,22 @@ describe("preflight", () => {
     expect(by(p, "P.reachable")).toMatchObject({ status: "pass", detail: expect.stringContaining("after 1 redirect to /connect/") });
   });
 
-  it("warns about a redirect to another origin, a non-page and COOP same-origin-allow-popups, and still runs", async () => {
+  it("stops on every COOP value that cuts a wallet off, the one that sounds harmless included", async () => {
+    for (const coop of ["same-origin-allow-popups", "noopener-allow-popups"]) {
+      const p = await preflight(new URL((await serve(html({ "cross-origin-opener-policy": coop }))) + "/"));
+      expect(p.stop, coop).toBe("coop");
+      expect(by(p, "P.coop"), coop).toMatchObject({ status: "fail", detail: expect.stringContaining(coop) });
+    }
+    expect((await preflight(new URL((await serve(html({ "cross-origin-opener-policy": "unsafe-none" }))) + "/"))).stop).toBeNull();
+  });
+
+  it("warns about a redirect to another origin and a non-page, and still runs", async () => {
     const other = await serve(html());
     const away = await serve((_req, res) => void res.writeHead(302, { location: other + "/" }).end());
     expect(by(await preflight(new URL(away + "/")), "P.reachable")).toMatchObject({ status: "warn", detail: expect.stringMatching(/another origin/) });
 
     const json = await serve((_req, res) => void res.writeHead(200, { "content-type": "application/json" }).end("{}"));
     expect(by(await preflight(new URL(json + "/")), "P.reachable")).toMatchObject({ status: "warn", detail: expect.stringMatching(/not a web page/) });
-
-    const soft = await serve(html({ "cross-origin-opener-policy": "same-origin-allow-popups" }));
-    const p = await preflight(new URL(soft + "/"));
-    expect(p.stop).toBeNull();
-    expect(by(p, "P.coop")?.status).toBe("warn");
   });
 
   it("fails an error status, naming the front door when that is what was asked for", async () => {

@@ -173,7 +173,8 @@ export function isJsonValue(v: unknown, budget = { nodes: 20_000 }, depth = 0): 
   if (depth > 32 || --budget.nodes < 0) return false;
   if (v === null || typeof v === "string" || typeof v === "boolean") return true;
   if (typeof v === "number") return Number.isFinite(v);
-  if (Array.isArray(v)) return v.every((x) => isJsonValue(x, budget, depth + 1));
+  // The length first: an array can claim four billion items and hold none, and looking at each takes the page with it.
+  if (Array.isArray(v)) return v.length <= budget.nodes && v.every((x) => isJsonValue(x, budget, depth + 1));
   // An undefined property is simply absent once serialised, so `{chain: undefined}` is fine; undefined elsewhere is not.
   // toString tag, not a prototype comparison: with opener isolation the message is deserialised in the iframe's realm,
   // whose Object.prototype is not ours. Map, Set, Date, ArrayBuffer and typed arrays all have their own tags.
@@ -360,8 +361,11 @@ export interface Profile {
   validateParams(method: string, params: Record<string, unknown>): void;
   /** Refuse before any UI when the manifest already says the wallet will not do this. */
   preflight?(method: string, params: Record<string, unknown>, manifest: Manifest): void;
-  /** Strict parse of a method result against what was asked. Throws invalid_response. May return a promise. */
-  parseResult(method: string, result: unknown, params: Record<string, unknown>): unknown;
+  /**
+   * Strict parse of a method result against what was asked. Throws invalid_response. May return a promise. `via.link` is where the answer was
+   * delivered, when the SDK asked by link.
+   */
+  parseResult(method: string, result: unknown, params: Record<string, unknown>, via?: { link?: string }): unknown;
 }
 
 /**

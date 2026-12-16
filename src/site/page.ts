@@ -32,17 +32,22 @@ export function discoverWallets(onWallet: (w: AnnouncedWallet) => void, o: PageO
   const target = o.target ?? window;
   const seen = new Set<string>();
   const onAnnounce = (ev: Event) => {
-    const d = (ev as CustomEvent).detail as unknown;
-    if (!isPlainObject(d) || typeof d.request !== "function") return;
-    const id = typeof d.id === "string" && /^[A-Za-z0-9-]{8,64}$/.test(d.id) ? d.id : null;
-    if (!id || seen.has(id) || seen.size >= 16) return;
-    const info = isPlainObject(d.info) ? d.info : {};
-    const name = typeof info.name === "string" ? safeText(info.name, 64) : "";
+    // Each thing is read once: these are the wallet's own objects, and one that is looked at twice can answer differently the second time.
+    let d: { id: unknown; request: unknown; name: unknown; icon: unknown; versions: unknown[] };
+    try {
+      const { id, request, info, versions } = ((ev as CustomEvent).detail ?? {}) as Record<string, unknown>;
+      const { name, icon } = (info ?? {}) as Record<string, unknown>;
+      d = { id, request, name, icon, versions: Array.isArray(versions) ? versions.slice(0, 8) : [] };
+    } catch {
+      return; // looking at it was enough to make it throw
+    }
+    const { id, request, icon } = d;
+    if (typeof request !== "function" || typeof id !== "string" || !/^[A-Za-z0-9-]{8,64}$/.test(id) || seen.has(id) || seen.size >= 16) return;
+    const name = typeof d.name === "string" ? safeText(d.name, 64) : "";
     if (!name) return;
-    const versions = Array.isArray(d.versions) ? d.versions.filter((v): v is string => typeof v === "string") : [];
     seen.add(id);
-    const icon = typeof info.icon === "string" && info.icon.length <= MAX_ICON_CHARS && ICON_RE.test(info.icon) ? info.icon : undefined;
-    onWallet({ id, name, ...(icon ? { icon } : {}), carrier: pageCarrier(d.request as PageRequest, versions, o) });
+    const ok = typeof icon === "string" && icon.length <= MAX_ICON_CHARS && ICON_RE.test(icon);
+    onWallet({ id, name, ...(ok ? { icon } : {}), carrier: pageCarrier(request as PageRequest, d.versions.filter((v): v is string => typeof v === "string"), o) });
   };
   target.addEventListener(EVENT_ANNOUNCE, onAnnounce);
   target.dispatchEvent(new Event(EVENT_DISCOVER));
@@ -59,13 +64,14 @@ function pageCarrier(request: PageRequest, versions: string[], o: PageOptions): 
   const call = async (method: string, params: Record<string, unknown>, ms: number): Promise<unknown> => {
     const id = newId();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new ByowError("timeout", "The wallet did not answer in time.");
     const answer = await Promise.race([
       Promise.resolve().then(() => request(rpcRequest(id, method, params))),
-      new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new ByowError("timeout", "The wallet did not answer in time.")), ms))),
+      new Promise<never>((_, reject) => (timer = setTimeout(() => reject(late), ms))),
     ])
       .catch((e: unknown) => {
-        // A wallet's own exception text is not ours to pass on.
-        throw e instanceof ByowError ? e : new ByowError("invalid_response", "The wallet failed instead of answering.");
+        // Only our own timeout is passed on. What a wallet throws is not ours to repeat, and not even safe to look at.
+        throw e === late ? late : new ByowError("invalid_response", "The wallet failed instead of answering.");
       })
       .finally(() => clearTimeout(timer));
     const msg = parseMessage(answer);

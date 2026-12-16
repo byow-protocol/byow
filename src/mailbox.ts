@@ -108,7 +108,7 @@ export function createMailbox(o: MailboxOptions = {}): Mailbox {
       if (what === "request") {
         if (req.method === "GET") {
           const ch = live(id);
-          return ch ? boxBody(ch.request) : { status: 404 };
+          return ch && ch.response === undefined ? boxBody(ch.request) : { status: 404 }; // one answer per link: nobody needs the question any more
         }
         if (req.method !== "PUT") return { status: 405 };
         const box = readBox(req.body);
@@ -176,6 +176,7 @@ export function nodeMailbox(mailbox: Mailbox = createMailbox(), base = "/byow"):
     }
     if (url.pathname !== prefix && !url.pathname.startsWith(prefix + "/")) return false;
     const send = (r: MailboxResponse) => {
+      if (res.headersSent || res.destroyed) return; // the visitor has gone, or the site's own time limit has answered
       res.writeHead(r.status, { ...CORS, ...(r.body ? { "content-type": "application/json" } : {}) });
       res.end(r.body);
     };

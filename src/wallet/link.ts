@@ -3,7 +3,7 @@
 // Zero dependencies. Runs in a page, a phone app, a script or an agent: anything with fetch and WebCrypto.
 
 import { ByowError, rpcError, type RpcResponse } from "../protocol.js";
-import { deliveryOrigin, formatAnswerLink, hasLink, open, parseLink, seal } from "../link.js";
+import { deliveryOf, deliveryOrigin, formatAnswerLink, hasLink, open, parseLink, seal, type RequestLink } from "../link.js";
 import type { WalletCore } from "./core.js";
 
 export interface LinkAnswer {
@@ -16,6 +16,14 @@ export interface LinkAnswer {
   delivered: "mailbox" | "return" | "none";
   /** Send the user here to finish, if set. When `delivered` is "return" this URL carries the answer. */
   returnTo?: string;
+  /** This link had been answered before, and what was sent is that answer again. Nobody was asked, and nothing was signed. */
+  again?: true;
+}
+
+/** The part of localStorage that is used. */
+export interface AnswerStore {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
 }
 
 export interface AnswerLinkOptions {
@@ -27,7 +35,50 @@ export interface AnswerLinkOptions {
   now?: () => number;
   /** First pause before trying again to deliver an answer; it doubles each time. Default 500 ms. */
   retryMs?: number;
+  /**
+   * Where this wallet remembers what it has answered, until each link expires. A link that comes back (a second scan, because the
+   * first answer did not arrive) gets the same answer again, and not a second payment. Default: localStorage, or memory where there is none.
+   */
+  answers?: AnswerStore;
 }
+
+const REMEMBERED = "byow:answered";
+const DAY = 86_400;
+const memory = new Map<string, string>();
+const inMemory: AnswerStore = { getItem: (k) => memory.get(k) ?? null, setItem: (k, v) => void memory.set(k, v) };
+function defaultStore(): AnswerStore {
+  try {
+    const { localStorage } = globalThis as { localStorage?: AnswerStore };
+    localStorage?.getItem(REMEMBERED); // throws where a page may not keep anything
+    return localStorage ?? inMemory;
+  } catch {
+    return inMemory;
+  }
+}
+
+/** Answers that were given, by link. Only results: a refusal used nothing up, and the user may think again. */
+function answered(store: AnswerStore, nowS: number) {
+  const read = (): Record<string, { until: number; response: RpcResponse }> => {
+    try {
+      const all = JSON.parse(store.getItem(REMEMBERED) ?? "{}") as Record<string, { until: number; response: RpcResponse }>;
+      return Object.fromEntries(Object.entries(all).filter(([, a]) => a.until >= nowS));
+    } catch {
+      return {};
+    }
+  };
+  return {
+    get: (id: string): RpcResponse | undefined => read()[id]?.response,
+    put(id: string, response: RpcResponse, until: number): void {
+      const newest = Object.entries({ ...read(), [id]: { until, response } }).slice(-50);
+      try {
+        store.setItem(REMEMBERED, JSON.stringify(Object.fromEntries(newest)));
+      } catch {
+        /* full, or not allowed: the answer still goes out */
+      }
+    },
+  };
+}
+const fingerprint = async (link: string): Promise<string> => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(link))), (x) => x.toString(16).padStart(2, "0")).join("");
 
 /**
  * Answer one link. The request runs through the same core as every other carrier, so the same handlers, the
@@ -39,46 +90,68 @@ export async function answerLink(core: WalletCore, linkText: string, o: AnswerLi
   if (link.kind !== "request") throw new ByowError("bad_request", "This link carries an answer, not a request.");
   const doFetch = o.fetch ?? fetch;
   const origin = deliveryOrigin(link);
+  const nowS = Math.floor((o.now ?? Date.now)() / 1000);
 
-  // On the same device a browser says which page sent the user here. A page that sends users to sign for some
-  // OTHER origin is the shape of a phishing link, so refuse it. No referrer (an app, a QR, a pasted link) proves nothing.
-  if (o.referrer && origin && !link.mailbox) {
-    let from: string | null = null;
-    try {
-      from = new URL(o.referrer).origin;
-    } catch {
-      /* not a URL: treat as absent */
-    }
-    if (from && from !== origin) throw new ByowError("site_not_allowed", `This link was opened from ${from} but sends its answer to ${origin}.`);
+  // On the same device a browser says which page sent the user here. A page that sends users to sign for some OTHER origin is the shape of a
+  // phishing link, so refuse it. No referrer (a QR, a pasted link) proves nothing, and neither does one that is not a web page (an app).
+  if (o.referrer && link.returnUrl) {
+    const from = URL.canParse(o.referrer) ? new URL(o.referrer) : null;
+    const to = new URL(link.returnUrl).origin;
+    if (from && /^https?:$/.test(from.protocol) && from.origin !== to) throw new ByowError("site_not_allowed", `This link was opened from ${from.origin} but sends the user back to ${to}.`);
   }
+
+  const done = answered(o.answers ?? defaultStore(), nowS);
+  const id = await fingerprint(linkText.slice(linkText.indexOf("byow:")).trim());
+  const before = done.get(id);
+  if (before) return { ...(await send(link, before, doFetch, o, true)), again: true };
 
   let message: unknown = link.request;
-  if (link.mailbox) {
-    const r = await doFetch(`${link.mailbox}/request`, { ...(o.signal ? { signal: o.signal } : {}) });
-    if (!r.ok) throw new ByowError("bad_request", "This request is gone. It may have expired or been withdrawn.");
-    message = await open(link.key!, "request", ((await r.json()) as { box?: unknown })?.box);
-    if (message === undefined) throw new ByowError("bad_request", "This request could not be opened with the link's key.");
-  }
+  if (link.mailbox) message = await fetchRequest(link, doFetch, o);
 
-  const expired = link.expires !== undefined && Math.floor((o.now ?? Date.now)() / 1000) > link.expires;
-  const id = (message as { id?: unknown } | undefined)?.id;
+  const expired = link.expires !== undefined && nowS > link.expires;
+  const requestId = (message as { id?: unknown } | undefined)?.id;
+  const to = deliveryOf(link);
   const response = expired
-    ? typeof id === "string"
-      ? rpcError(id, { code: "expired", message: "This request has expired." })
+    ? typeof requestId === "string"
+      ? rpcError(requestId, { code: "expired", message: "This request has expired." })
       : null
     : (
         await core.handle(message, {
           origin,
           originProof: origin ? "delivery" : "none",
           carrier: "link",
+          ...(to ? { link: to } : {}),
           ...(o.signal ? { signal: o.signal } : {}),
           ...(link.expires === undefined ? {} : { expires: link.expires }),
         })
       ).response;
 
   if (!response) return { response: null, delivered: "none" };
+  if ("result" in response) done.put(id, response, link.expires ?? nowS + DAY); // before it is sent: sending is what can fail
+  return send(link, response, doFetch, o);
+}
+
+/** Get the request out of its mailbox. Throws only a ByowError, with words for the user. */
+async function fetchRequest(link: RequestLink, doFetch: typeof fetch, o: AnswerLinkOptions): Promise<unknown> {
+  let box: unknown;
+  try {
+    // No redirects: the user is told that the answer goes to this origin, so it has to be this one.
+    const r = await doFetch(`${link.mailbox}/request`, { redirect: "error", ...(o.signal ? { signal: o.signal } : {}) });
+    if (!r.ok) throw new ByowError("bad_request", "This request is gone. It may have expired, been withdrawn, or been answered already.");
+    box = ((await r.json()) as { box?: unknown } | null)?.box;
+  } catch (e) {
+    if (e instanceof ByowError || o.signal?.aborted) throw e;
+    throw new ByowError("internal", "The request could not be fetched: the site's mailbox cannot be reached.");
+  }
+  const message = await open(link.key!, "request", box);
+  if (message === undefined) throw new ByowError("bad_request", "This request could not be opened with the link's key.");
+  return message;
+}
+
+/** Send an answer the way the link says. */
+async function send(link: RequestLink, response: RpcResponse, doFetch: typeof fetch, o: AnswerLinkOptions, again = false): Promise<LinkAnswer> {
   if (link.mailbox) {
-    await deliver(doFetch, `${link.mailbox}/response`, await seal(link.key!, "response", response), o);
+    await deliver(doFetch, `${link.mailbox}/response`, await seal(link.key!, "response", response), o, again);
     return { response, delivered: "mailbox", ...(link.returnUrl ? { returnTo: link.returnUrl } : {}) };
   }
   if (link.returnUrl) return { response, delivered: "return", returnTo: formatAnswerLink(link.returnUrl, response, link.version) };
@@ -89,20 +162,20 @@ export async function answerLink(core: WalletCore, linkText: string, o: AnswerLi
  * Leave the answer in the mailbox. The user has already approved, and the transaction may already be on its way, so one
  * dropped connection must not lose the answer: try again for a while before giving up.
  */
-async function deliver(doFetch: typeof fetch, url: string, box: string, o: AnswerLinkOptions): Promise<void> {
+async function deliver(doFetch: typeof fetch, url: string, box: string, o: AnswerLinkOptions, again: boolean): Promise<void> {
   const attempts = 5;
-  let unsure = false; // an earlier attempt may have arrived without our hearing so
+  let unsure = again; // an earlier attempt may have arrived without our hearing so
   for (let i = 1; ; i++) {
     let r: Response | undefined;
     try {
-      r = await doFetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ box }), ...(o.signal ? { signal: o.signal } : {}) });
+      r = await doFetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ box }), redirect: "error", ...(o.signal ? { signal: o.signal } : {}) });
     } catch (e) {
       if (o.signal?.aborted) throw e;
       unsure = true;
     }
     if (r?.ok || (r?.status === 409 && unsure)) return;
-    // The site stopped waiting (or was answered already). The user should know their approval reached nobody.
-    if (r && r.status < 500) throw new ByowError("expired", "The site is no longer waiting for this answer.");
+    // The site stopped waiting (or was answered already). The user should know their approval reached nobody. A mailbox that is only busy says so.
+    if (r && r.status < 500 && r.status !== 408 && r.status !== 429) throw new ByowError("expired", "The site is no longer waiting for this answer.");
     if (i === attempts) throw new ByowError("internal", "The answer could not be delivered: the site's mailbox cannot be reached.");
     await new Promise((res) => setTimeout(res, (o.retryMs ?? 500) * 2 ** (i - 1)));
   }

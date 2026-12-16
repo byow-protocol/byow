@@ -60,7 +60,8 @@ export interface StellarWalletOptions {
   maxFee?: bigint;
   /**
    * A SEP-10 login is a transaction, so a site could ask for one that signs the user in somewhere else. By default only a login to
-   * the asking site itself is signed. A wallet that lets an app log its user in to an anchor says which here.
+   * the asking site itself is signed, and only when the browser says who is asking: nothing in such a login could say that it came by link. A
+   * wallet that lets an app log its user in to an anchor says which here.
    */
   allowLogin?: (domain: string, origin: string | null) => boolean;
   /** Injected for tests. */
@@ -224,7 +225,7 @@ export function stellarHandlers(o: StellarWalletOptions): HandlerSet {
     assertWanted(ctx, now);
     if (p.challenge === undefined) return { address: a.address };
     // The wallet writes the origin it saw. The site never supplies it, so a proof cannot be collected for use elsewhere.
-    const message = signInText({ origin: ctx.origin!, blockchain: STELLAR_ACCOUNT_NAME, address: a.address, reference: p.chain.slice(STELLAR_FAMILY.length + 1), challenge: p.challenge, issuedAt: new Date(now()).toISOString() });
+    const message = signInText({ origin: ctx.origin!, ...(ctx.link ? { link: ctx.link } : {}), blockchain: STELLAR_ACCOUNT_NAME, address: a.address, reference: p.chain.slice(STELLAR_FAMILY.length + 1), challenge: p.challenge, issuedAt: new Date(now()).toISOString() });
     const signature = await sign(a.key, hashMessage(message), { kind: "message", chain: p.chain, message: new TextEncoder().encode(message) });
     const { address, ...other } = signedAs(a);
     return { address, proof: { message, signature: toBase64(signature), ...other } };
@@ -234,7 +235,7 @@ export function stellarHandlers(o: StellarWalletOptions): HandlerSet {
     const p = validateMessageParams(params);
     supported(p.chain);
     const message = p.message !== undefined ? new TextEncoder().encode(p.message) : fromBase64(p.data)!;
-    assertOwnSignIn(new TextDecoder().decode(message), ctx.origin);
+    assertOwnSignIn(new TextDecoder().decode(message), ctx.origin, ctx.link);
     const a = await account(p.chain);
     if (!(await o.review.sign({ what: "message", ...who(ctx), chain: p.chain, network: STELLAR_CHAINS[p.chain]!.name, address: a.address, ...(p.account ? { askedAccount: p.account } : {}), rows: messageRows(message) }))) throw declined();
     assertWanted(ctx, now);
@@ -255,7 +256,7 @@ export function stellarHandlers(o: StellarWalletOptions): HandlerSet {
       unread = e.operation ? `This wallet cannot show you what ${e.operation} does.` : `This wallet cannot read this transaction: ${e.message}.`;
     }
     const domain = tx && loginDomain(tx);
-    if (domain !== null && !(o.allowLogin?.(domain, ctx.origin) ?? (ctx.origin !== null && hostOrigin(domain, ctx.origin) === ctx.origin))) {
+    if (domain !== null && !(o.allowLogin?.(domain, ctx.origin) ?? (ctx.originProof === "browser" && hostOrigin(domain, ctx.origin!) === ctx.origin))) {
       throw new ByowError("unsupported_tx", `This would sign you in to ${domain.slice(0, 64)}, which is not the site that is asking.`);
     }
     const fee = feeOf(envelope);

@@ -259,14 +259,14 @@ export function bitcoinHandlers(o: BitcoinWalletOptions): HandlerSet {
     const base = { address: a.address, publicKey: toHex(a.key) };
     if (p.challenge === undefined) return base;
     // The wallet writes the origin it saw. The site never supplies it, so a proof cannot be collected for use elsewhere.
-    const message = signInText({ origin: ctx.origin!, blockchain: BITCOIN_ACCOUNT_NAME, address: a.address, reference: p.chain.slice(BITCOIN_FAMILY.length + 1), challenge: p.challenge, issuedAt: new Date(now()).toISOString() });
+    const message = signInText({ origin: ctx.origin!, ...(ctx.link ? { link: ctx.link } : {}), blockchain: BITCOIN_ACCOUNT_NAME, address: a.address, reference: p.chain.slice(BITCOIN_FAMILY.length + 1), challenge: p.challenge, issuedAt: new Date(now()).toISOString() });
     return { ...base, proof: { message, signature: await signText(a, p.chain, message) } };
   };
 
   const signMessage: Handler = async (params, ctx): Promise<BitcoinSignatureResult> => {
     const p = validateMessageParams(params);
     supported(p.chain);
-    assertOwnSignIn(p.message, ctx.origin);
+    assertOwnSignIn(p.message, ctx.origin, ctx.link);
     const a = await account(p.chain);
     if (!(await o.review.sign({ what: "message", ...who(ctx), chain: p.chain, network: BITCOIN_CHAINS[p.chain]!.name, address: a.address, ...(p.account ? { askedAccount: p.account } : {}), rows: messageRows(new TextEncoder().encode(p.message)) }))) throw declined();
     assertWanted(ctx, now);

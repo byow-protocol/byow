@@ -6,7 +6,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha256, sha512 } from "@noble/hashes/sha2.js";
 import { fromBase64 } from "../base64.js";
 import { ByowError, type Profile } from "../protocol.js";
-import { NOT_OWN_KEY, checkSignInText, expectedOrigin } from "../signin.js";
+import { NOT_OWN_KEY, checkSignInText, expectation, type SignInOptions } from "../signin.js";
 import {
   STELLAR_ACCOUNT_NAME,
   STELLAR_CHAINS,
@@ -81,12 +81,14 @@ export function keyMayActForAccount(address: string, signer: string, account: Le
 // Sign-in
 
 export type SignInCheck =
-  | { ok: true; address: string; /** The key that signed: the address itself, unless you set allowOtherKeys. */ signer: string; /** Unix seconds. */ iat: number }
+  | { ok: true; address: string; /** The key that signed: the address itself, unless you set allowOtherKeys. */ signer: string; /** Unix seconds. */ iat: number; /** Where the answer went, when the sign-in came by link. */ link?: string }
   | { ok: false; reason: string };
 
 export interface SignInExpectation {
   /** The origin YOU serve, or a list of them. Never read it from the request. */
   origin: string | readonly string[];
+  /** Where YOUR links send their answers: your return page's URL, your mailbox's URL. Absent: you take no sign-ins by link (SPEC 8.7). */
+  links?: readonly string[];
   chain: string;
   /** The nonce YOU issued. Single use: delete it before you call this. */
   challenge: string;
@@ -109,6 +111,7 @@ export function verifySignIn(proof: unknown, want: SignInExpectation): SignInChe
   if (!isAccount(address)) return no("the sign-in text names no Stellar account");
   const text = checkSignInText(p.message, {
     origin: want.origin,
+    ...(want.links ? { links: want.links } : {}),
     blockchain: STELLAR_ACCOUNT_NAME,
     address,
     reference: want.chain.slice(STELLAR_FAMILY.length + 1),
@@ -119,7 +122,7 @@ export function verifySignIn(proof: unknown, want: SignInExpectation): SignInChe
   if (!text.ok) return no(text.reason);
   const signer = p.signer ?? address;
   if (signer !== address && want.allowOtherKeys !== true) return no(NOT_OWN_KEY);
-  return verifySignature(String(signer), hashMessage(p.message), p.signature) ? { ok: true, address, signer: String(signer), iat: text.iat } : no("signature does not verify");
+  return verifySignature(String(signer), hashMessage(p.message), p.signature) ? { ok: true, address, signer: String(signer), iat: text.iat, ...(text.link ? { link: text.link } : {}) } : no("signature does not verify");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -233,10 +236,7 @@ export async function checkPayment(hash: string, want: Omit<PaymentExpectation, 
 // ---------------------------------------------------------------------------------------------
 // The checking profile
 
-export interface StellarVerifiedOptions {
-  /** The origin(s) a proof must name. Default: this page's. A server has to say. */
-  origin?: string | readonly string[];
-  maxAgeSeconds?: number;
+export interface StellarVerifiedOptions extends SignInOptions {
   /**
    * Ask the ledger who may sign for an account: resolve Horizon's GET /accounts/{address}, or null when it answered 404. Throw when
    * the lookup failed. With it, another of the account's signers can sign in, and a key whose right was taken away cannot.
@@ -259,17 +259,17 @@ export function stellarVerified(opts: StellarVerifiedOptions = {}): Profile {
   return {
     ...stellar,
     verifies: true,
-    async parseResult(method, result, params) {
+    async parseResult(method, result, params, via) {
       const chain = String(params.chain);
       if (method === STELLAR_CONNECT) {
         const r = parseConnectResult(result, params);
         // A proof nobody asked for is bound to no nonce of ours: drop it rather than hand on something unverified.
         if (params.challenge === undefined || r.proof === undefined) return { address: r.address };
-        const check = verifySignIn(r.proof, { origin: expectedOrigin(opts.origin), chain, challenge: String(params.challenge), ...(opts.maxAgeSeconds === undefined ? {} : { maxAgeSeconds: opts.maxAgeSeconds }), ...(opts.account ? { allowOtherKeys: true } : {}) });
+        const check = verifySignIn(r.proof, { ...expectation(opts, params, via), ...(opts.account ? { allowOtherKeys: true } : {}) });
         if (!check.ok) return fail(check.reason === NOT_OWN_KEY ? `${NOT_OWN_KEY}: pass { account }` : check.reason);
         if (check.address !== r.address) return fail("the proof is for a different account than the one returned");
         await mayAct(check.address, check.signer, chain);
-        return r;
+        return { ...r, ...(check.link ? { link: check.link } : {}) };
       }
       if (method === STELLAR_SIGN) {
         const r = parseSignResult(result);

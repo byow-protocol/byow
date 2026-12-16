@@ -101,6 +101,15 @@ export function deliveryOrigin(link: RequestLink): string | null {
   return to ? new URL(to).origin : null;
 }
 
+/**
+ * Where a link's answer goes, as a sign-in made over it has to say: the mailbox (without the channel), else the return URL. Always with a
+ * path, so that it never reads like an origin. A server lists its own (SPEC 8.6).
+ */
+export function deliveryOf(link: Pick<RequestLink, "mailbox" | "returnUrl">): string | null {
+  const to = link.mailbox?.slice(0, link.mailbox.lastIndexOf("/")) ?? link.returnUrl;
+  return to ? new URL(to).href : null;
+}
+
 /** True if this text is, or carries, a BYOW link. Cheap: for deciding whether to look closer. */
 export function hasLink(text: string): boolean {
   const t = text.trim();

@@ -4,7 +4,7 @@
 import { SigHash, Transaction, p2tr } from "@scure/btc-signer";
 import { fromBase64 } from "../base64.js";
 import { ByowError, type Profile } from "../protocol.js";
-import { checkSignInText, expectedOrigin } from "../signin.js";
+import { checkSignInText, expectation, type SignInOptions } from "../signin.js";
 import { BITCOIN_CHAINS, fromHex, parseAddress, sameBytes, scriptLock, toHex, type ParsedAddress } from "./address.js";
 import { ecdsaValid, hash160, oldHash, pushes, schnorrValid, segwitHash, taprootHash, verifyMessage as verifyFor } from "./bip322.js";
 import {
@@ -36,11 +36,13 @@ export function verifyMessage(address: string, message: string, signature: strin
   return a ? verifyFor(a, message, signature) : { ok: false, reason: "not an address on this network" };
 }
 
-export type SignInCheck = { ok: true; address: string; /** Unix seconds. */ iat: number } | { ok: false; reason: string };
+export type SignInCheck = { ok: true; address: string; /** Unix seconds. */ iat: number; /** Where the answer went, when the sign-in came by link. */ link?: string } | { ok: false; reason: string };
 
 export interface SignInExpectation {
   /** The origin YOU serve, or a list of them. Never read it from the request. */
   origin: string | readonly string[];
+  /** Where YOUR links send their answers: your return page's URL, your mailbox's URL. Absent: you take no sign-ins by link (SPEC 8.7). */
+  links?: readonly string[];
   chain: string;
   /** The nonce YOU issued. Single use: delete it before you call this. */
   challenge: string;
@@ -58,6 +60,7 @@ export function verifySignIn(proof: unknown, want: SignInExpectation): SignInChe
   if (!a) return no("the sign-in text names no address on this network");
   const text = checkSignInText(p.message, {
     origin: want.origin,
+    ...(want.links ? { links: want.links } : {}),
     blockchain: BITCOIN_ACCOUNT_NAME,
     address: a.address,
     reference: want.chain.slice(BITCOIN_FAMILY.length + 1),
@@ -67,7 +70,7 @@ export function verifySignIn(proof: unknown, want: SignInExpectation): SignInChe
   });
   if (!text.ok) return no(text.reason);
   const signed = verifyFor(a, p.message, p.signature);
-  return signed.ok ? { ok: true, address: a.address, iat: text.iat } : no(signed.reason);
+  return signed.ok ? { ok: true, address: a.address, iat: text.iat, ...(text.link ? { link: text.link } : {}) } : no(signed.reason);
 }
 
 /** Is this the key behind this address? For taproot, the plain case (BIP-86). */
@@ -235,11 +238,7 @@ export async function checkPayment(txid: string, want: PaymentExpectation): Prom
 // ---------------------------------------------------------------------------------------------
 // The checking profile
 
-export interface BitcoinVerifiedOptions {
-  /** The origin(s) a proof must name. Default: this page's. A server has to say. */
-  origin?: string | readonly string[];
-  maxAgeSeconds?: number;
-}
+export type BitcoinVerifiedOptions = SignInOptions;
 
 /** Register this instead of `bitcoin`, and the SDK verifies each answer before your code sees it. On a server, pass it to `verifyAccount`. */
 export function bitcoinVerified(opts: BitcoinVerifiedOptions = {}): Profile {
@@ -249,16 +248,16 @@ export function bitcoinVerified(opts: BitcoinVerifiedOptions = {}): Profile {
   return {
     ...bitcoin,
     verifies: true,
-    parseResult(method, result, params) {
+    parseResult(method, result, params, via) {
       const chain = String(params.chain);
       if (method === BITCOIN_CONNECT) {
         const r = parseConnectResult(result, params);
         if (r.publicKey !== undefined && !keyMatches(parseAddress(r.address, chain)!, r.publicKey, chain)) return fail("the public key is not this address's");
         // A proof nobody asked for is bound to no nonce of ours: drop it rather than hand on something unverified.
         if (params.challenge === undefined || r.proof === undefined) return { address: r.address, ...(r.publicKey === undefined ? {} : { publicKey: r.publicKey }) };
-        const check = verifySignIn(r.proof, { origin: expectedOrigin(opts.origin), chain, challenge: String(params.challenge), ...(opts.maxAgeSeconds === undefined ? {} : { maxAgeSeconds: opts.maxAgeSeconds }) });
+        const check = verifySignIn(r.proof, { ...expectation(opts, params, via) });
         if (!check.ok) return fail(check.reason);
-        return check.address === r.address ? r : fail("the proof is for a different address than the one returned");
+        return check.address === r.address ? { ...r, ...(check.link ? { link: check.link } : {}) } : fail("the proof is for a different address than the one returned");
       }
       if (method === BITCOIN_SIGN_MESSAGE) {
         const r = parseSignatureResult(result, params);

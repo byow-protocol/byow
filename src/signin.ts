@@ -29,6 +29,8 @@ export interface SignInFields {
   challenge: string;
   /** RFC 3339, in UTC. */
   issuedAt: string;
+  /** Where the answer goes, when the request came by link and not from a page that the browser vouched for. */
+  link?: string;
 }
 
 /** Who is asking, as the first line says it: a bare host means https, so any other scheme is written out. */
@@ -43,7 +45,7 @@ export function signInText(f: SignInFields): string {
     f.address,
     "",
     "",
-    `URI: ${f.origin}`,
+    `URI: ${f.link ?? f.origin}`,
     "Version: 1",
     `Chain ID: ${f.reference}`,
     `Nonce: ${f.challenge}`,
@@ -51,7 +53,7 @@ export function signInText(f: SignInFields): string {
   ].join("\n");
 }
 
-export type TextCheck = { ok: true; /** Unix seconds. */ iat: number } | { ok: false; reason: string };
+export type TextCheck = { ok: true; /** Unix seconds. */ iat: number; /** Where the answer went, when the sign-in came by link. */ link?: string } | { ok: false; reason: string };
 
 const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
 
@@ -78,6 +80,30 @@ export function expectedOrigin(origin: string | readonly string[] | undefined): 
   return location.origin;
 }
 
+/** What every checking profile can be told about sign-ins. */
+export interface SignInOptions {
+  /** The origin(s) a proof must name. Default: this page's. A server has to say. */
+  origin?: string | readonly string[];
+  /**
+   * Where your own links send their answers: your return page's URL, your mailbox's URL. A sign-in that came by any other link is refused,
+   * and with no list every one is, because anybody can make a link (SPEC 8.7). In the page the SDK knows which link it made.
+   */
+  links?: readonly string[];
+  /** How old a proof may be. Default 600 seconds. */
+  maxAgeSeconds?: number;
+}
+
+/** The same for one answer. `via.link` is where the page's own link sent it, when there was one. */
+export function expectation(o: SignInOptions, params: Record<string, unknown>, via?: { link?: string }) {
+  return {
+    origin: expectedOrigin(o.origin),
+    links: o.links ?? (via?.link ? [via.link] : []),
+    chain: String(params.chain),
+    challenge: String(params.challenge),
+    ...(o.maxAgeSeconds === undefined ? {} : { maxAgeSeconds: o.maxAgeSeconds }),
+  };
+}
+
 /** Is this when the proof should have been made? Shared by every family's check. `iat` and the limits are in seconds. */
 export function checkAge(iat: number, o: { now?: number; maxAgeSeconds?: number }): string | null {
   const nowS = Math.floor((o.now ?? Date.now()) / 1000);
@@ -86,8 +112,25 @@ export function checkAge(iat: number, o: { now?: number; maxAgeSeconds?: number 
   return null;
 }
 
-export interface TextExpectation extends Omit<SignInFields, "origin" | "issuedAt"> {
+/**
+ * Who this sign-in was made for: one of the site's own origins, as the browser showed it to the wallet; or, by link, an address the site has
+ * listed, at that address's own origin. By default none is. Anybody can make a link that sends its answer to a site (to its mailbox, or
+ * through a page of it that redirects) and read it there, and such a sign-in has to look different from one made on the site.
+ */
+export function signedFor(at: unknown, want: { origin: string | readonly string[]; links?: readonly string[] }): { origin: string; link?: string } | { reason: string } {
+  const own = ownOrigins(want.origin);
+  if (typeof at !== "string") return { reason: wrongOrigin(at, want.origin) };
+  if (own.includes(at)) return { origin: at };
+  const link = (want.links ?? []).map((l) => new URL(l).href).find((l) => l === at);
+  if (link) return { origin: new URL(link).origin, link };
+  const byLink = URL.canParse(at) && new URL(at).href === at && own.includes(new URL(at).origin);
+  return { reason: byLink ? `signed over a link that sends its answer to ${safeText(at, 100)}, where this site has not said that it takes sign-ins (links)` : wrongOrigin(at, want.origin) };
+}
+
+export interface TextExpectation extends Omit<SignInFields, "origin" | "issuedAt" | "link"> {
   origin: string | readonly string[];
+  /** Where this site's own links send their answers: its return page's URL, its mailbox's URL. Absent: it takes no sign-ins by link. */
+  links?: readonly string[];
   /** Unix ms. Default Date.now(). */
   now?: number;
   /** Default 600 seconds. */
@@ -103,24 +146,21 @@ export function checkSignInText(text: unknown, want: TextExpectation): TextCheck
   const issuedAt = /\nIssued At: (\S+)$/.exec(text)?.[1] ?? "";
   const ms = UTC_TIME.test(issuedAt) ? Date.parse(issuedAt) : NaN;
   if (!Number.isFinite(ms)) return no("the sign-in text has no usable time");
-  const expected = ownOrigins(want.origin).map((origin) => signInText({ origin, blockchain: want.blockchain, address: want.address, reference: want.reference, challenge: want.challenge, issuedAt }));
-  if (!expected.includes(text)) return no(difference(text, expected[0] ?? "", want.origin));
+  const who = signedFor(/^URI: (.*)$/.exec(text.split("\n")[4] ?? "")?.[1], want);
+  if ("reason" in who) return no(who.reason);
+  const expected = signInText({ ...who, blockchain: want.blockchain, address: want.address, reference: want.reference, challenge: want.challenge, issuedAt });
+  if (text !== expected) return no(difference(text, expected));
   const iat = Math.floor(ms / 1000);
   const age = checkAge(iat, want);
-  return age ? no(age) : { ok: true, iat };
+  return age ? no(age) : { ok: true, iat, ...(who.link ? { link: who.link } : {}) };
 }
 
 /** Which line is wrong, for whoever reads the log. */
-function difference(text: string, expected: string, origin: string | readonly string[]): string {
+function difference(text: string, expected: string): string {
   const got = text.split("\n");
   const want = expected.split("\n");
   const at = want.findIndex((line, i) => got[i] !== line);
   switch (at) {
-    case 0:
-    case 4: {
-      const signed = /^URI: (.*)$/.exec(got[4] ?? "")?.[1] ?? "";
-      return got[4] === want[4] ? "not the sign-in text this protocol defines" : wrongOrigin(signed, origin);
-    }
     case 1:
       return "the sign-in text names a different address";
     case 6:
@@ -150,9 +190,10 @@ export function hostOrigin(host: string, asking: string): string | null {
 /**
  * For a wallet, before it shows a message a site asked it to sign: if the message is a sign-in, it must be a sign-in
  * to the site that is asking. Otherwise one site could have a user sign their way into another. Text that uses the
- * words of a sign-in without being a well-formed one is refused too. Anything else passes. Throws bad_params.
+ * words of a sign-in without being a well-formed one is refused too, and so is one that came by link and does not say so
+ * (`link`: where the answer goes). Anything else passes. Throws bad_params.
  */
-export function assertOwnSignIn(text: string, origin: string | null): void {
+export function assertOwnSignIn(text: string, origin: string | null, link?: string): void {
   if (!/wants\s+you\s+to\s+sign\s+in\s+with\s+your/i.test(text)) return;
   const m = /^(?:([a-zA-Z][a-zA-Z0-9+.-]*):\/\/)?([^\s/?#@]+) wants you to sign in with your [^\n]+ account:\n/.exec(text);
   let claimed: string | null = null;
@@ -164,4 +205,5 @@ export function assertOwnSignIn(text: string, origin: string | null): void {
     }
   }
   if (claimed === null || claimed !== origin) throw new ByowError("bad_params", "This message signs you in somewhere else than the site that is asking, or is not a valid sign-in message.");
+  if (link !== undefined && !text.includes(`\nURI: ${link}\n`)) throw new ByowError("bad_params", "A sign-in asked for by link has to say where its answer goes. Ask for it with the connect method.");
 }

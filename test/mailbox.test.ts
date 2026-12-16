@@ -29,6 +29,15 @@ function setup(o: MailboxOptions = {}) {
 }
 
 describe("the four routes", () => {
+  it("stops handing out a request once it has been answered: there is nothing left to do with it but pay twice", async () => {
+    const { put, getReq, post, getRes } = setup();
+    await put(ID);
+    expect(await getReq(ID)).toMatchObject({ status: 200 });
+    await post(ID);
+    expect(await getReq(ID)).toEqual({ status: 404 });
+    expect(await getRes(ID)).toMatchObject({ status: 200 });
+  });
+
   it("PUT request: 201, then 409 for the same id", async () => {
     const { put, mb } = setup();
     expect(await put(ID)).toEqual({ status: 201 });
@@ -387,6 +396,24 @@ describe("nodeMailbox over a real http server", () => {
     expect(r.status).toBe(200);
     expect(await r.json()).toEqual({ box: "lateAnswer" });
     expect(performance.now() - t0).toBeLessThan(700);
+  });
+
+  it("SECURITY: a site whose own time limit answers first is not brought down by the poll that was waiting", async () => {
+    const handler = nodeMailbox(createMailbox({ maxWaitMs: 60 }), "/byow");
+    const crashes: unknown[] = [];
+    const onCrash = (e: unknown) => crashes.push(e);
+    process.on("unhandledRejection", onCrash);
+    server = createServer((req, res) => {
+      if (!handler(req, res)) return;
+      if (req.method === "GET") setTimeout(() => res.writeHead(503).end("too slow"), 20);
+    });
+    await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/byow/${ID}`;
+    await fetch(`${base}/request`, { method: "PUT", body: body(BOX) });
+    expect((await fetch(`${base}/response?wait=1`)).status).toBe(503);
+    await new Promise((r) => setTimeout(r, 100));
+    process.off("unhandledRejection", onCrash);
+    expect(crashes).toEqual([]);
   });
 
   it("a path outside the base is not handled: it returns false and the server's own handler runs", async () => {

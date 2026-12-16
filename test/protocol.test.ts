@@ -275,6 +275,10 @@ describe("review findings: protocol regressions", () => {
   });
 
   it("accepts only what JSON can express", () => {
+    const t0 = performance.now();
+    expect(isJsonValue(new Array(4_294_967_295))).toBe(false); // fifty bytes on the wire, and half a minute of looking at nothing
+    expect(isJsonValue({ a: new Array(30_000) })).toBe(false);
+    expect(performance.now() - t0).toBeLessThan(50);
     expect(isJsonValue({ a: [1, "x", null, true, { b: 2 }] })).toBe(true);
     expect(isJsonValue({ chain: undefined })).toBe(true); // an undefined property is absent in JSON
     for (const bad of [new Map(), new Set(), new Date(), new ArrayBuffer(8), new Uint8Array(4), 10n, NaN, Infinity, () => 1, Symbol("x")]) {

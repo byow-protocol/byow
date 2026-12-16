@@ -811,8 +811,8 @@ describe("signing through the kit, then checking the blob", () => {
     const w = await rig();
     const amount = { currency: RLUSD, issuer, value: "10.50" };
     const r = await w.call("xrpl_signTransaction", params({ Amount: amount }));
-    expect(checkSignedPayment(r.result.tx_blob, { account: w.address, destination: platform, amount: { ...amount, value: "10.5" } }).ok).toBe(true);
-    expect(checkSignedPayment(r.result.tx_blob, { account: w.address, destination: platform, amount: { ...amount, value: "10.6" } })).toMatchObject({ ok: false, reason: "wrong Amount" });
+    expect(checkSignedPayment(r.result.tx_blob, { account: w.address, destination: platform, destinationTag: 42, amount: { ...amount, value: "10.5" } }).ok).toBe(true);
+    expect(checkSignedPayment(r.result.tx_blob, { account: w.address, destination: platform, destinationTag: 42, amount: { ...amount, value: "10.6" } })).toMatchObject({ ok: false, reason: "wrong Amount" });
   });
 
   it("rejects a blob that pays something other than the invoice", async () => {
@@ -1039,5 +1039,48 @@ describe("review findings, December 2026", () => {
         expect(w.shown[0]!.network).toBe(name);
       }
     }
+  });
+
+  it("reads what the signer returned before it leaves, when it is given something to read it with", async () => {
+    const good = seedSigner(ED_SEED, [CHAIN]);
+    const submitted: string[] = [];
+    const run = async (signTx: typeof good.signTx, method = "xrpl_signTransaction") => {
+      const core = createWalletCore({
+        info: { name: "T", chains: [CHAIN] },
+        onError: () => {},
+        ...xrplHandlers({ signer: { ...good, signTx }, check: checkSignedTx, network: { fill: async () => ({ Fee: "12", Sequence: 7, LastLedgerSequence: 5000, ledgerIndex: 4900 }), submit: async (_c, blob) => (submitted.push(blob), { accepted: true }) }, review: { connect: async () => true, sign: async () => true } }),
+      });
+      const params = method === "xrpl_connect" ? { chain: CHAIN, challenge: "nonce0123456789abcdef" } : { chain: CHAIN, tx_json: { TransactionType: "Payment", Destination: platform, Amount: "1000000" } };
+      return (await core.handle({ jsonrpc: "2.0", id: "x", method, params }, { origin: ORIGIN, originProof: "browser", carrier: "page" })).response as any;
+    };
+    expect((await run(good.signTx)).error).toBeUndefined();
+    expect((await run(good.signTx, "xrpl_connect")).error).toBeUndefined();
+    expect(submitted.splice(0)).toHaveLength(1);
+    expect((await run((tx, c) => good.signTx({ ...tx, Amount: "999000000" }, c))).error.code).toBe(E.internal);
+    expect((await run(async (tx, c) => ({ ...(await good.signTx(tx, c)), hash: "00".repeat(32) }))).error.code).toBe(E.internal);
+    expect((await run((tx, c) => seedSigner(Wallet.generate().seed!, [CHAIN]).signTx(tx, c))).error.code).toBe(E.internal);
+    expect((await run((tx, c) => good.signTx({ ...tx, Fee: "10" }, c), "xrpl_connect")).error.code).toBe(E.internal);
+    expect(submitted).toEqual([]);
+  });
+
+  it("SECURITY: a node cannot make it a transaction for another network", async () => {
+    for (const [chain, NetworkID, ok] of [["xrpl:0", 21337, false], ["xrpl:1", 1025, false], ["xrpl:21337", 21338, false], ["xrpl:21337", 21337, true], ["xrpl:0", undefined, true]] as const) {
+      const core = createWalletCore({ info: { name: "T", chains: [chain] }, onError: () => {}, ...xrplHandlers({ signer: seedSigner(ED_SEED, [chain]), network: { fill: async () => ({ Fee: "12", Sequence: 7, LastLedgerSequence: 5000, ledgerIndex: 4900, ...(NetworkID === undefined ? {} : { NetworkID }) }) }, review: { connect: async () => true, sign: async () => true } }) });
+      const r = (await core.handle({ jsonrpc: "2.0", id: "x", method: "xrpl_signTransaction", params: { chain, tx_json: { TransactionType: "Payment", Destination: platform, Amount: "1" } } }, { origin: ORIGIN, originProof: "browser", carrier: "page" })).response as any;
+      expect(r.error?.code, `${chain} ${NetworkID}`).toBe(ok ? undefined : E.internal);
+    }
+  });
+
+  it("an invoice is paid by what it names and nothing else: a tag nobody asked for can make it somebody else's payment", () => {
+    const pay = (over: object) => ED.sign({ TransactionType: "Payment", Account: ED.classicAddress, Destination: platform, Amount: "1000000", Fee: "12", Sequence: 7, LastLedgerSequence: 5000, ...over } as never).tx_blob;
+    const invoice = { account: ED.classicAddress, destination: platform, amount: "1000000" };
+    expect(checkSignedPayment(pay({}), invoice).ok).toBe(true);
+    const Memos = [{ Memo: { MemoData: "AB" } }];
+    for (const extra of [{ DestinationTag: 7 }, { SourceTag: 7 }, { InvoiceID: "AB".repeat(32) }, { Memos }]) {
+      const field = Object.keys(extra)[0]!;
+      expect(checkSignedPayment(pay(extra), invoice), field).toMatchObject({ ok: false, reason: expect.stringContaining(`${field} is present`) });
+      expect(checkSignedPayment(pay(extra), { ...invoice, extraFields: [field] }).ok, field).toBe(true);
+    }
+    expect(checkSignedPayment(pay({ DestinationTag: 7, InvoiceID: "AB".repeat(32) }), { ...invoice, destinationTag: 7, invoiceId: "ab".repeat(32) }).ok).toBe(true);
   });
 });

@@ -91,6 +91,25 @@ describe("the window carrier, in-process", () => {
     expect(browser.popups[0]!.closed).toBe(true);
   });
 
+  it("puts the window away when the answer does not check out: nobody should go on approving in it", async () => {
+    browser = fakeBrowser(page((req, reply) => reply(rpcResult(req.id, "not an object"))));
+    await expect(site().request("test_echo", { chain: "test:1" })).rejects.toMatchObject({ code: "invalid_response" });
+    expect(browser.popups[0]!.closed).toBe(true);
+  });
+
+  it("opens a wallet whose address has a fragment in a new window each time: in the same one it would not load again", async () => {
+    browser = fakeBrowser(kit({ test_echo: () => ({ text: "x" }) }));
+    const names: unknown[] = [];
+    const { open } = window;
+    window.open = ((url: string, name: string, features: string) => (names.push(name), open.call(window, url, name, features))) as never;
+    for (const url of [`${WALLET_URL}#app`, WALLET_URL]) {
+      const w = new ByowWallet(url, { profiles: [profile], isolateOpener: false });
+      for (let i = 0; i < 2; i++) await w.request("test_echo", { chain: "test:1" });
+    }
+    expect(new Set(names.slice(0, 2)).size).toBe(2);
+    expect(new Set(names.slice(2)).size).toBe(1);
+  });
+
   it("a window closed while the user is deciding is the user's no", async () => {
     browser = fakeBrowser(page((_req, _reply, popup) => popup.close()));
     await expect(site().request("test_echo", { chain: "test:1" })).rejects.toMatchObject({ code: "user_rejected" });

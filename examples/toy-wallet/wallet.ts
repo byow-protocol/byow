@@ -11,6 +11,7 @@ import { encodeSeed, horizon, seedSigner as stellarSigner } from "../../src/stel
 import { stellarHandlers } from "../../src/stellar/wallet.js";
 import { answerLinkInPage, combine, createWalletServer, type Asking, type Review, type Row } from "../../src/wallet/index.js";
 import { seedSigner as xrplSigner, xrplJsNetwork } from "../../src/xrpl/signer.js";
+import { checkSignedTx } from "../../src/xrpl/verify.js";
 import { xrplHandlers } from "../../src/xrpl/wallet.js";
 import { Wallet } from "xrpl";
 
@@ -99,7 +100,7 @@ const review: Review = {
 const server = createWalletServer({
   info: { name: "Toy Wallet", chains },
   ...combine(
-    xrplHandlers({ signer: signers.xrpl, network: networks.xrpl, review }),
+    xrplHandlers({ signer: signers.xrpl, network: networks.xrpl, review, check: checkSignedTx }),
     evmHandlers({ signer: signers.evm, network: networks.evm, review }),
     stellarHandlers({ signer: signers.stellar, ...networks.stellar, review }),
     bitcoinHandlers({ signer: signers.bitcoin, network: networks.bitcoin, review }),

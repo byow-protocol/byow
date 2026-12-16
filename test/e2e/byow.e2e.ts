@@ -158,6 +158,21 @@ describe.each(engines)("%s", (name, type) => {
     evil.close();
   });
 
+  it("stays isolated when the page has thrown away what was prepared, and asks a wallet with a fragment in its address twice", async () => {
+    await fresh();
+    await page.evaluate(() => document.querySelectorAll("iframe").forEach((f) => f.remove())); // as a framework that redraws the page does
+    const popup = await connectTo(`${walletUrl()}#app`);
+    await popup.waitForSelector("#ask:not([hidden])");
+    await popup.click("#approve");
+    await page.waitForSelector('#status[data-state="connected"]', { state: "attached" });
+    expect(await page.locator("#status").getAttribute("data-isolation")).toBe(name === "firefox" ? "top-reachable" : "contained");
+    const [second] = await Promise.all([ctx.waitForEvent("page"), page.click("#pay-xrp")]); // a window of its own: in the old one only the fragment would move
+    await second.waitForSelector("#ask:not([hidden])");
+    await second.click("#approve");
+    await page.waitForFunction(() => document.getElementById("result")!.textContent !== "");
+    expect(JSON.parse((await page.textContent("#result"))!)).toMatchObject({ ok: true });
+  });
+
   // The link carrier through a return URL: no popup, no opener, no server. The wallet opens in a tab with the
   // request in its URL, and navigates back to the site's return page, which hands the answer to the asking tab.
   it("by link: signs in and pays through a return URL, with no popup", async () => {

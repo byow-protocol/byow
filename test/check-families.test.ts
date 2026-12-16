@@ -1,6 +1,7 @@
 // The checker's questions have to be good ones. A malformed request is refused too, so a rule that expects a refusal would pass a wallet
 // for the wrong reason. Here each question is put to a wallet on the kit in a way that it has to say yes to.
-import { describe, expect, it } from "vitest";
+import { Wallet } from "xrpl";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FAMILIES } from "../check/families.js";
 import { toBase64 } from "../src/base64.js";
 import { BITCOIN, BITCOIN_TESTNET4, bitcoin, readPsbt } from "../src/bitcoin/profile.js";
@@ -13,7 +14,7 @@ import { stellar } from "../src/stellar/profile.js";
 import { encodeSeed, seedSigner as stellarSigner } from "../src/stellar/signer.js";
 import { stellarHandlers } from "../src/stellar/wallet.js";
 import { combine, createWalletCore } from "../src/wallet/index.js";
-import { xrpl } from "../src/xrpl/profile.js";
+import { signInTransaction, xrpl } from "../src/xrpl/profile.js";
 import { seedSigner as xrplSigner } from "../src/xrpl/signer.js";
 import { xrplHandlers } from "../src/xrpl/wallet.js";
 import { KEY, ask, network } from "./support/evm.js";
@@ -109,5 +110,39 @@ describe.each(FAMILIES.map((f) => [f.family, f] as const))("%s", (family, f) => 
     ] as const) {
       expect(await f.verify(bad, w)).toHaveProperty("reason");
     }
+  });
+});
+
+describe("a sign-in by a key that is not the account's own", () => {
+  afterEach(() => void vi.unstubAllGlobals());
+  const other = Wallet.generate();
+  const me = "rG31cLyErnqeVj2eomEjBZtq7PYaupGYzL";
+  const want = { origin: "https://site.example", chain: "xrpl:1", challenge: "nonce0123456789abcdef" };
+  const proof = other.sign(signInTransaction({ address: me, publicKey: other.publicKey }, { origin: want.origin, chain: want.chain, challenge: want.challenge, iat: Math.floor(Date.now() / 1000) }) as never).tx_blob;
+  const judge = () => FAMILIES[0]!.verify({ address: me, publicKey: other.publicKey, proof }, want);
+  const ledgerSays = (root: object | null) => vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ result: root ? { account_data: { Account: me, ...root }, validated: true } : { error: "actNotFound", validated: true } })));
+
+  it("XRP Ledger: passes only when the ledger lets that key act: a wallet that names somebody else's account does not", async () => {
+    ledgerSays({ Flags: 0 });
+    expect(await judge()).toEqual({ reason: expect.stringContaining("does not let that key act for it") });
+    ledgerSays(null);
+    expect(await judge()).toHaveProperty("reason");
+    ledgerSays({ Flags: 0, RegularKey: other.classicAddress });
+    expect(await judge()).toEqual({ address: me });
+    vi.stubGlobal("fetch", async () => Promise.reject(new TypeError("offline")));
+    expect(await judge()).toEqual({ reason: expect.stringContaining("could not be asked") });
+  });
+
+  it("Stellar: the same, by the weight of the signer", async () => {
+    const stellarFamily = FAMILIES.find((f) => f.family === "stellar")!;
+    const [mine, theirs] = [stellarSigner(encodeSeed(new Uint8Array(32).fill(7))), stellarSigner(encodeSeed(new Uint8Array(32).fill(8)))];
+    const [account, signer] = [(await mine.getAccount("")).address, (await theirs.getAccount("")).address];
+    const core = createWalletCore({ info: { name: "S", chains: ["stellar:testnet"] }, ...stellarHandlers({ signer: { ...theirs, getAccount: async () => ({ address: account, signer }) }, review }) });
+    const { result } = await ask(core, "stellar_connect", { chain: "stellar:testnet", challenge: want.challenge });
+    const weighs = (weight: number) => vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ account_id: account, signers: [{ key: signer, weight }], thresholds: { med_threshold: 2 } })));
+    weighs(1);
+    expect(await stellarFamily.verify(result, { ...want, chain: "stellar:testnet" })).toHaveProperty("reason");
+    weighs(2);
+    expect(await stellarFamily.verify(result, { ...want, chain: "stellar:testnet" })).toEqual({ address: account });
   });
 });

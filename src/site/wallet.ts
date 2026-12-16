@@ -18,6 +18,8 @@ export interface WalletInfo {
   manifest: Manifest | null;
   /** Window carrier only: how well the wallet window is kept away from the site's own tab. */
   isolation?: Isolation;
+  /** Link carrier only: the address the answer was sent to. */
+  link?: string;
 }
 
 export interface RequestToSend {
@@ -66,6 +68,8 @@ export interface Account {
   publicKey?: string;
   /** Present when a challenge was sent. What it holds differs by chain, and nothing but the verifier needs to know. */
   proof?: unknown;
+  /** Set by the checking profiles when the sign-in came by link: where its answer went. As strong as a QR login, and no stronger (SPEC 8.7). */
+  link?: string;
 }
 
 const isCarrier = (x: unknown): x is Carrier => isPlainObject(x) && typeof x.call === "function" && typeof x.kind === "string";
@@ -189,17 +193,23 @@ export class ByowWallet {
   /** Synchronous up to and including carrier.call: that is where a popup opens, and it has to be inside the click. */
   private async send(candidates: Prepared[]): Promise<{ result: unknown; sent: Prepared }> {
     let sent = candidates[0]!;
+    // The answer is checked against `sent`, so a wallet in this page gets a copy: handed the thing itself, it could change what was asked.
+    const travels = ({ method, params }: Prepared): RequestToSend => ({ method, params: structuredClone(params) });
     const { result, info } = await this.carrier.call({
-      method: sent.method,
-      params: sent.params,
+      ...travels(sent),
       chains: candidates.flatMap((c) => (typeof c.params.chain === "string" ? [c.params.chain] : [])),
       choose: (manifest) => {
         sent = pick(candidates, manifest);
-        return { method: sent.method, params: sent.params };
+        return travels(sent);
       },
     });
-    const parsed = await sent.profile.parseResult(sent.method, result, sent.params);
-    this.lastInfo = info;
-    return { result: parsed, sent };
+    try {
+      const parsed = await sent.profile.parseResult(sent.method, result, sent.params, info.link ? { link: info.link } : undefined);
+      this.lastInfo = info;
+      return { result: parsed, sent };
+    } catch (e) {
+      this.carrier.close?.(); // an answer that does not check out is the last thing to be asked of this window (SPEC 7.7)
+      throw e;
+    }
   }
 }

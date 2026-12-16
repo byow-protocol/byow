@@ -22,8 +22,10 @@ const CHAINS = ["xrpl:1", "eip155:1449000", "stellar:testnet", BITCOIN_TESTNET4]
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
 
+/** What every check of a sign-in goes by. `links`: this site also takes sign-ins by link, and this is the page its own links come back to. */
+const site = { origin: ORIGIN, links: [`${ORIGIN}/return`] };
 /** One checking profile per kind of chain. With an rpc, smart accounts can sign in too. */
-const profiles = [xrplVerified({ origin: ORIGIN }), evmVerified({ origin: ORIGIN, rpc: { "eip155:1449000": "https://rpc.testnet.xrplevm.org" } }), stellarVerified({ origin: ORIGIN }), bitcoinVerified({ origin: ORIGIN })];
+const profiles = [xrplVerified(site), evmVerified({ ...site, rpc: { "eip155:1449000": "https://rpc.testnet.xrplevm.org" } }), stellarVerified(site), bitcoinVerified(site)];
 
 const platform = process.env.PLATFORM_ADDRESS ?? Wallet.generate().classicAddress;
 const tokenIssuer = process.env.TOKEN_ISSUER ?? Wallet.generate().classicAddress;

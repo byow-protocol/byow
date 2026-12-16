@@ -2,11 +2,25 @@
 // check itself byte for byte; this file is what keeps the spec's copies true. If one of these fails, the wire
 // changed: that is a decision, not a fix.
 
+import fs from "node:fs";
+import { verifyMessage } from "viem";
 import { describe, expect, it } from "vitest";
 import { Wallet } from "xrpl";
+import { BITCOIN } from "../src/bitcoin/profile.js";
+import { keySigner as bitcoinSigner } from "../src/bitcoin/signer.js";
+import { bitcoinVerified } from "../src/bitcoin/verify.js";
+import { bitcoinHandlers } from "../src/bitcoin/wallet.js";
+import { keySigner as evmSigner } from "../src/evm/signer.js";
+import { evmVerified } from "../src/evm/verify.js";
+import { evmHandlers } from "../src/evm/wallet.js";
 import { open, seal } from "../src/link.js";
+import { encodeSeed, seedSigner } from "../src/stellar/signer.js";
+import { stellarVerified } from "../src/stellar/verify.js";
+import { stellarHandlers } from "../src/stellar/wallet.js";
+import { combine, createWalletCore } from "../src/wallet/index.js";
 import { signInTransaction } from "../src/xrpl/profile.js";
 import { verifySignIn } from "../src/xrpl/verify.js";
+import { ask, network } from "./support/evm.js";
 
 const STATEMENT = { origin: "https://site.example", chain: "xrpl:1", challenge: "nonce_0123456789abcdef", iat: 1731326400 };
 
@@ -40,6 +54,54 @@ describe("SPEC Appendix D: the sign-in transaction", () => {
       expect(verifySignIn(v.tx_blob, { origin: STATEMENT.origin, chain: STATEMENT.chain, challenge: STATEMENT.challenge, now: at })).toEqual({ ok: true, address: v.address, publicKey: v.publicKey, masterKey: true, iat: STATEMENT.iat });
     });
   }
+});
+
+describe("SPEC Appendix D: the sign-in text", () => {
+  const spec = fs.readFileSync(new URL("../SPEC.md", import.meta.url), "utf8");
+  const key = "4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318";
+  const now = () => 1731326400_000;
+  const review = { connect: async () => true, sign: async () => true };
+  const EVM = "eip155:1440000";
+  const STELLAR = "stellar:pubnet";
+  const wallet = createWalletCore({
+    info: { name: "Vectors", chains: [EVM, STELLAR, BITCOIN] },
+    ...combine(
+      evmHandlers({ signer: evmSigner("0x" + key, [EVM]), network, review, now }),
+      stellarHandlers({ signer: seedSigner(encodeSeed(Uint8Array.from(key.match(/../g)!, (h) => parseInt(h, 16))), [STELLAR]), review, now }),
+      bitcoinHandlers({ signer: bitcoinSigner(key, [BITCOIN]), review, now }),
+    ),
+  });
+  const text = (accounts: string, address: string, reference: string) =>
+    `site.example wants you to sign in with your ${accounts} account:\n${address}\n\n\nURI: https://site.example\nVersion: 1\nChain ID: ${reference}\nNonce: nonce0123456789abcdef\nIssued At: 2024-11-11T12:00:00.000Z`;
+  const VECTORS = [
+    {
+      method: "eip155_connect", chain: EVM, accounts: "Ethereum", address: "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23", profile: evmVerified,
+      signature: "0xf4a792176aa3b7ff2ceda6975884ff702101f951837fc741b216ffbca10b32825b9325f70aba4ad5fcff5f9f6acb9cc95b0145eb2c08846414929426b8105c0f1c",
+    },
+    {
+      method: "stellar_connect", chain: STELLAR, accounts: "Stellar", address: "GCAMRQBP3BJGOCNP6S3CJEWZOJMUB3SRFSNNG3KJ6LPY43QFE2DV2MZ7", profile: stellarVerified,
+      signature: "B1RGh1CksSvtiomKfVYt/SfrXhxfFLjAST4HpiDo6k3mTY4VuzqJyrGDcJgfkVLHACntaHAQ3kG5W6y6wvjdCw==",
+    },
+    {
+      method: "bip122_connect", chain: BITCOIN, accounts: "Bitcoin", address: "bc1qnduq8yy8h4nr7g9vuuglzklqatmaquq9ac42k2", profile: bitcoinVerified,
+      signature: "smpAkgwRQIhAIaGMGcl8VK//Uof0JjquxTeLhTfOxBC/ONi3UTfGRbLAiAmsl1l620EyNXpvS2z2f2FnUZq6QW5Q0znAz5K5/VnKwEhAk47ga+cIjTK0J1nnOYDXtE5I0fOZM5AX13NNiKKJd5u",
+    },
+  ];
+  it.each(VECTORS)("$accounts: a wallet writes the published text and signature, the spec prints them, and they verify", async (v) => {
+    const challenge = "nonce0123456789abcdef";
+    const { result } = await ask(wallet, v.method, { chain: v.chain, challenge });
+    const proof = { message: text(v.accounts, v.address, v.chain.split(":")[1]!), signature: v.signature };
+    expect(result).toMatchObject({ address: v.address, proof });
+    for (const printed of [v.address, v.signature]) expect(spec).toContain(printed);
+    const profile = v.profile({ origin: "https://site.example", maxAgeSeconds: 1e9 });
+    expect(await profile.parseResult(v.method, { address: v.address, proof }, { chain: v.chain, challenge })).toMatchObject({ address: v.address });
+  });
+
+  it("the EVM one is the text the spec prints whole, and other people's code agrees", async () => {
+    const { address, signature } = VECTORS[0]!;
+    expect(spec).toContain("```\n" + text("Ethereum", address, "1440000") + "\n```");
+    expect(await verifyMessage({ address: address as never, message: text("Ethereum", address, "1440000"), signature: signature as never })).toBe(true);
+  });
 });
 
 describe("SPEC Appendix D: a sealed box", () => {

@@ -109,6 +109,34 @@ describe("byow-check", () => {
     expect(code).toBe(1);
   });
 
+  it("fails a wallet that puts a stranger's request in front of the user, however quietly, and one whose first words a site cannot read", async () => {
+    // It answers nobody but the first origin, and that hides it: the second origin's request is on the screen all the same.
+    const quiet = `const info = { name: "Quiet", chains: ["xrpl:1"], methods: ["byow_info", "xrpl_connect"], versions: ["0.2"] };
+      let first = null, busy = false;
+      addEventListener("message", (e) => {
+        const m = e.data; if (!m || m.jsonrpc !== "2.0" || typeof m.id !== "string") return;
+        first ??= e.origin;
+        const reply = (r) => first === e.origin && e.source.postMessage({ jsonrpc: "2.0", id: m.id, ...r }, e.origin);
+        const no = (code) => reply({ error: { code, message: "no" } });
+        if (Array.isArray(m.params) || typeof m.method !== "string" || /\\s/.test(m.method)) return no(-32600);
+        if (m.method === "byow_info") return reply({ result: info });
+        if (m.method !== "xrpl_connect") return no(-32601);
+        if (m.params.chain !== "xrpl:1") return no(4300);
+        if (/[^\\w-]/.test(m.params.challenge ?? "")) return no(-32602);
+        if (busy) return no(4400);
+        busy = true; // and now it shows the request, under the first site's name
+      });`;
+    const ready = `opener.postMessage({ jsonrpc: "2.0", method: "byow_ready", params: { versions: ["0.2"] } }, "*");`;
+    const garbled = `opener.postMessage({ jsonrpc: "2.0", method: "byow_ready", params: ["0.2"], versions: ["0.2"] }, "*");`;
+    const results = async (script: string) => {
+      const page = await staticPage(`<!doctype html><title>W</title><script>${script}</script>`);
+      closers.push(page.close);
+      return (await run(`http://localhost:${page.port}/`, [])).json!;
+    };
+    expect(byId(await results(quiet + ready), "L1.origin-lock")).toMatchObject({ status: "fail", detail: expect.stringContaining("a request from a second origin") });
+    expect(byId(await results(quiet + garbled), "L0.ready")).toMatchObject({ status: "fail" });
+  });
+
   it("stops at once for a page that never speaks, and says the rest were not run", async () => {
     const t0 = Date.now();
     const page = await staticPage("<title>not a wallet</title>");

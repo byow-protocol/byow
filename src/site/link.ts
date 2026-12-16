@@ -8,7 +8,7 @@
 // The answer's carrier is reported so a site can ask for more before anything sensitive.
 
 import { ByowError, fromWireError, newId, parseMessage, rpcRequest } from "../protocol.js";
-import { formatRequestLink, hasLink, newChannelId, newKey, open, parseLink, seal } from "../link.js";
+import { deliveryOf, formatRequestLink, hasLink, newChannelId, newKey, open, parseLink, seal } from "../link.js";
 import type { CallSpec, Carrier, WalletInfo } from "./wallet.js";
 
 const LINK_INFO: WalletInfo = { carrier: "link", origin: null, manifest: null };
@@ -64,25 +64,27 @@ export function mailboxCarrier(o: MailboxCarrierOptions): Carrier {
       if (!put.ok) throw new ByowError("internal", `The mailbox did not take the request (${put.status}).`);
       o.onLink(formatRequestLink({ mailbox: channel, key, ...(o.returnUrl ? { returnUrl: o.returnUrl } : {}), expires: Math.floor(deadline / 1000) }, o.via));
 
+      const pause = () => new Promise((res) => setTimeout(res, Math.min(o.retryMs ?? 1000, Math.max(0, deadline - Date.now()))));
       while (Date.now() < deadline) {
-        const wait = Math.max(1, Math.min(25, Math.ceil((deadline - Date.now()) / 1000)));
-        // The wallet may already have signed, so a dropped connection is not the end: keep asking until the request expires.
-        const r = await doFetch(`${channel}/response?wait=${wait}`, abort).catch((e: unknown) => {
-          if (o.signal?.aborted) throw e;
-          return null;
-        });
-        if (r === null) {
-          await new Promise((res) => setTimeout(res, Math.min(o.retryMs ?? 1000, Math.max(0, deadline - Date.now()))));
-          continue;
-        }
-        if (r.status === 200) {
-          const body = (await r.json().catch(() => null)) as { box?: unknown } | null;
-          const answer = await open(key, "response", body?.box);
+        const asked = Date.now();
+        const wait = Math.max(1, Math.min(25, Math.ceil((deadline - asked) / 1000)));
+        // The wallet may already have signed, so a dropped connection is not the end, and neither is one that drops halfway through the answer or
+        // never says anything: keep asking until the request expires.
+        const tooLong = AbortSignal.timeout(Math.min((wait + 10) * 1000, deadline - asked));
+        const r = await doFetch(`${channel}/response?wait=${wait}`, { signal: o.signal ? AbortSignal.any([o.signal, tooLong]) : tooLong })
+          .then(async (res) => ({ status: res.status, box: res.status === 200 ? ((await res.json()) as { box?: unknown } | null)?.box : undefined }))
+          .catch((e: unknown) => {
+            if (o.signal?.aborted) throw e;
+            return null;
+          });
+        if (r?.status === 200) {
+          const answer = await open(key, "response", r.box);
           if (answer === undefined) throw new ByowError("invalid_response", "The answer in the mailbox could not be opened with this request's key.");
-          return { result: resultOf(answer, id), info: LINK_INFO };
+          return { result: resultOf(answer, id), info: { ...LINK_INFO, link: deliveryOf({ mailbox: channel })! } };
         }
-        if (r.status === 404) break; // the mailbox dropped the channel
-        if (r.status !== 204) await new Promise((res) => setTimeout(res, o.retryMs ?? 1000)); // a mailbox that cannot hold a call open
+        if (r?.status === 404) break; // the mailbox dropped the channel
+        // After a failure, and after a "not yet" that came at once, from a mailbox that cannot hold a call open.
+        if (r?.status !== 204 || Date.now() - asked < 500) await pause();
       }
       throw new ByowError("timeout", "No wallet answered the link in time.");
     },
@@ -139,7 +141,7 @@ export function returnCarrier(o: ReturnCarrierOptions): Carrier {
           if ((msg.kind !== "response" && msg.kind !== "malformed") || msg.id !== id) return;
           finish(() => {
             try {
-              resolve({ result: resultOf(answer, id), info: LINK_INFO });
+              resolve({ result: resultOf(answer, id), info: { ...LINK_INFO, link: deliveryOf({ returnUrl: o.returnUrl })! } });
             } catch (e) {
               reject(e);
             }
