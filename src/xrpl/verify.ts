@@ -10,12 +10,14 @@
 // `xrplVerified`); signature, canonical form and the transaction ID are all checked through it.
 import { deriveAddress, hashes, verifyKeypairSignature } from "xrpl";
 import { ByowError, type Profile } from "../protocol.js";
-import { checkAge, expectedOrigin, ownOrigins } from "../signin.js";
+import { NOT_OWN_KEY, checkAge, expectedOrigin, ownOrigins, wrongOrigin } from "../signin.js";
 import { assertCodec, defaultCodec, type Codec, type CodecChoice } from "./codec.js";
+import { ledger, type LedgerSource } from "./ledger.js";
 import { CHALLENGE_RE, SIGN_IN_MEMO_TYPE_HEX, WALLET_FILLS, XRPL_CONNECT, XRPL_SIGN, xrpl, type ConnectResult, type SignResult } from "./profile.js";
 import { signedTxId } from "./sha512.js";
 
 export { defaultCodec, type Codec, type CodecChoice } from "./codec.js";
+export { PUBLIC_LEDGERS, ledger, type Ledger, type LedgerSource } from "./ledger.js";
 
 const TF_FULLY_CANONICAL_SIG = 0x80000000;
 const LSF_DISABLE_MASTER = 0x00100000;
@@ -144,7 +146,7 @@ export function verifySignIn(proof: string, want: SignInExpectation): SignInChec
     return no("statement does not parse");
   }
   if (typeof s !== "object" || s === null || Array.isArray(s)) return no("statement is not an object");
-  if (typeof s.origin !== "string" || !ownOrigins(want.origin).includes(s.origin)) return no("signed for a different origin");
+  if (typeof s.origin !== "string" || !ownOrigins(want.origin).includes(s.origin)) return no(wrongOrigin(s.origin, want.origin));
   if (s.chain !== want.chain) return no("signed for a different chain");
   if (s.challenge !== want.challenge) return no("signed for a different challenge");
   const iat = s.iat;
@@ -156,7 +158,7 @@ export function verifySignIn(proof: string, want: SignInExpectation): SignInChec
     if (!signatureVerifies(tx, codec)) return no("signature does not verify");
     const masterKey = deriveAddress(tx.SigningPubKey) === tx.Account;
     if (!masterKey && want.allowOtherKeys !== true) {
-      return no("signed by a key that is not this account's own (if it is its regular key, the ledger has to say so: set allowOtherKeys and check keyMayActForAccount)");
+      return no(NOT_OWN_KEY);
     }
     return { ok: true, address: tx.Account, publicKey: tx.SigningPubKey.toUpperCase(), masterKey, iat };
   } catch {
@@ -314,6 +316,30 @@ export function checkSignedPayment(txBlob: string, want: PaymentExpectation): Tx
     if (BigInt(tx.Fee) > want.maxFeeDrops) return no("fee too high");
   }
   return { ok: true, hash: txId(txBlob, codec), tx, lastLedgerSequence: tx.LastLedgerSequence };
+}
+
+export type PaymentCheck =
+  | { ok: true; hash: string; ledgerIndex: number }
+  | { ok: false; reason: string; /** True when the answer may still change: ask again in a few seconds. */ pending: boolean };
+
+/**
+ * Has this transaction paid this invoice? The validated ledger is the only thing believed: the hash is just where to look. `rpc` is a
+ * server's JSON-RPC URL; by default a public one. Throws when it cannot be asked. Pass `lastLedgerSequence` from checkSignedPayment, and a
+ * payment that ran out of time is reported as one that will never come.
+ */
+export async function checkPayment(hash: string, want: PaymentExpectation & { chain: string; rpc?: LedgerSource; lastLedgerSequence?: number }): Promise<PaymentCheck> {
+  const no = (reason: string, pending = false): PaymentCheck => ({ ok: false, reason, pending });
+  if (!/^[0-9a-fA-F]{64}$/.test(hash)) return no("not a transaction hash");
+  const from = ledger(want.rpc);
+  // Asked first: once this ledger is past its last one, a transaction that is then not found never will be.
+  const late = want.lastLedgerSequence !== undefined && (await from.validatedIndex(want.chain)) > want.lastLedgerSequence;
+  const found = await from.transaction(hash.toUpperCase(), want.chain);
+  if (!found?.validated) return late ? no("its last ledger has passed, and it was never paid") : no(found ? "not in a validated ledger yet" : "the ledger does not have it yet", true);
+  const check = checkSignedPayment(found.blob, want);
+  if (!check.ok) return no(check.reason);
+  if (check.hash !== hash.toUpperCase()) throw new Error("the server answered about another transaction");
+  const result = (want.codec ?? defaultCodec).decode(found.meta).TransactionResult;
+  return result === "tesSUCCESS" ? { ok: true, hash: check.hash, ledgerIndex: found.ledgerIndex } : no(`the transaction failed (${String(result).slice(0, 40)})`);
 }
 
 // ---------------------------------------------------------------------------------------------

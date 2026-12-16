@@ -16,8 +16,8 @@ import { Wallet } from "xrpl";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-// TOY key storage: one secret, used as the key of every chain. A real wallet picks a real story (passkey-derived, hardware,
-// enclave) and gives each chain a key of its own.
+// TOY key storage: one secret, used as the key of every chain, and all of them test networks. A real wallet picks a real story
+// (passkey-derived, hardware, enclave), gives each family a key of its own, and never uses a real network's key on a test one.
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 let secret = localStorage.getItem("toy-wallet-secret");
 if (!secret) localStorage.setItem("toy-wallet-secret", (secret = hex(crypto.getRandomValues(new Uint8Array(32)))));
@@ -38,12 +38,17 @@ const networks = mock
       xrpl: { fill: async () => ({ Fee: "12", Sequence: 1, LastLedgerSequence: 4_000_100, ledgerIndex: 4_000_000 }) },
       evm: { fill: async () => ({ nonce: 0n, gas: 21_000n, maxFeePerGas: 1_400_000_000n, maxPriorityFeePerGas: 200_000_000n }) },
       stellar: {},
-      bitcoin: { coins: async () => [{ txid: "aa".repeat(32), vout: 0, value: 100_000n }], feeRate: async () => 2 },
+      bitcoin: { coins: async () => [{ txid: "aa".repeat(32), vout: 0, value: 100_000n }], feeRate: async () => 2, transaction: async () => "" },
     }
   : { xrpl: xrplJsNetwork(), evm: rpcNetwork(), stellar: { network: horizon() }, bitcoin: esploraNetwork() };
 
 function show(section: "idle" | "ask" | "done") {
   for (const s of ["idle", "ask", "done"]) $(s).hidden = s !== section;
+}
+
+function done(text: string) {
+  $("done-text").textContent = text;
+  show("done");
 }
 
 function ask(who: Asking, title: string, rows: Row[]): Promise<boolean> {
@@ -77,6 +82,7 @@ function ask(who: Asking, title: string, rows: Row[]): Promise<boolean> {
 const review: Review = {
   connect: (v) =>
     ask(v, "Share your address", [
+      { label: "Network", value: v.network },
       { label: "Address", value: v.address },
       { label: "Sign-in proof", value: v.challenge ? "Yes, bound to this site" : "No" },
     ]),
@@ -98,15 +104,14 @@ const server = createWalletServer({
     stellarHandlers({ signer: signers.stellar, ...networks.stellar, review }),
     bitcoinHandlers({ signer: signers.bitcoin, network: networks.bitcoin, review }),
   ),
-  onStatus: (s) => {
-    if (s.phase === "done") {
-      $("done-text").textContent = s.ok ? "Done. You can close this window." : "Declined or failed. You can close this window.";
-      show("done");
-    }
-  },
+  onStatus: (s) => s.phase === "done" && done(s.ok ? "Done. You can close this window." : "Declined or failed. You can close this window."),
 });
 
-void Promise.all([signers.xrpl.getAccount(), signers.evm.getAccount(), signers.stellar.getAccount(), signers.bitcoin.getAccount(BITCOIN_TESTNET4)]).then((all) => ($("addr").textContent = all.map((a) => a.address).join("\n")));
+void Promise.all(Object.values(signers).map((s) => s.getAccount(s.chains[0]!))).then((all) => ($("addr").textContent = all.map((a) => a.address).join("\n")));
 server.start(); // a site opened this page in a popup
-// Or this page was opened with the request in its own URL (no popup): answer it, and the kit sends the user back.
-answerLinkInPage(server.core).catch((e: Error) => (($("done-text").textContent = e.message), show("done")));
+// Or this page was opened with the request in its own URL (no popup). Where there is a page to go back to, the kit goes there; after a
+// request from another device there is none, so say that it is done.
+answerLinkInPage(server.core).then(
+  (answer) => answer && done("result" in (answer.response ?? {}) ? "Done. You can close this page." : "Declined or failed. You can close this page."),
+  (e: Error) => done(e.message),
+);

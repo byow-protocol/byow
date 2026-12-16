@@ -2,7 +2,7 @@
 import { ByowWallet, newChallenge, verifyAccount } from "../../src/index.js";
 import { buildPayment } from "../../src/stellar/profile.js";
 import { encodeSeed, horizon, seedSigner } from "../../src/stellar/signer.js";
-import { checkSignedPayment, stellarVerified } from "../../src/stellar/verify.js";
+import { checkPayment, checkSignedPayment, stellarVerified } from "../../src/stellar/verify.js";
 import { stellarHandlers } from "../../src/stellar/wallet.js";
 import { createWalletCore } from "../../src/wallet/index.js";
 import { direct } from "../../test/support/evm.js";
@@ -10,7 +10,7 @@ import { direct } from "../../test/support/evm.js";
 const CHAIN = "stellar:testnet";
 const SITE = "https://site.example";
 const fresh = () => seedSigner(encodeSeed(crypto.getRandomValues(new Uint8Array(32))));
-const addressOf = async (s: ReturnType<typeof fresh>) => (await s.getAccount()).address;
+const addressOf = async (s: ReturnType<typeof fresh>) => (await s.getAccount(CHAIN)).address;
 const payer = fresh();
 const [me, shop] = [await addressOf(payer), await addressOf(fresh())];
 for (const a of [me, shop]) if (!(await fetch(`https://friendbot.stellar.org/?addr=${a}`)).ok) throw new Error("the faucet did not answer");
@@ -32,5 +32,7 @@ const r = await site.request("stellar_signTransaction", { chain: CHAIN, xdr, acc
 console.log("paid:", r.hash, "submitted", r.submitted, "| the invoice check:", checkSignedPayment(r.xdr, { chain: CHAIN, account: me, ...invoice }).ok);
 const tx = (await (await fetch(`https://horizon-testnet.stellar.org/transactions/${r.hash}`)).json()) as any;
 console.log("the ledger says:", { successful: tx.successful, ledger: tx.ledger, memo: tx.memo, fee_charged: tx.fee_charged }, "| the shop had", before, "and has", await balance(shop));
+const paid = { chain: CHAIN, account: me, ...invoice };
+console.log("checkPayment:", await checkPayment(r.hash, paid), "| for another amount:", (await checkPayment(r.hash, { ...paid, amount: "12.4" })).ok, "| a hash nobody has sent:", await checkPayment("00".repeat(32), paid));
 console.log("submitted again:", await ledger.submit(CHAIN, r.xdr), "| the shop still has", await balance(shop));
 console.log("an account nobody has funded:", await ledger.account(await addressOf(fresh()), CHAIN));

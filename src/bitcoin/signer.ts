@@ -12,6 +12,7 @@ export type AddressKind = "segwit" | "taproot" | "nested";
 export function keySigner(privateKey: string, chains: string[] = [BITCOIN_TESTNET4], kind: AddressKind = "segwit"): BitcoinSigner {
   const key = fromHex(privateKey.replace(/^0x/, ""));
   if (key?.length !== 32) throw new TypeError("a private key is 32 bytes of hex");
+  if (chains.length > 1 && chains.includes(BITCOIN)) throw new TypeError("one key for bitcoin and for a test network: what it signs for one is good on the other. Give test networks a key of their own");
   const publicKey = secp256k1.getPublicKey(key);
   const N = secp256k1.Point.Fn.ORDER;
   /** BIP-341: the key that signs for a taproot address with no scripts. */
@@ -58,6 +59,7 @@ export function esploraNetwork(servers: Readonly<Record<string, string>> = DEFAU
       const rates = (await (await call(chain, "/fee-estimates")).json()) as Record<string, number>;
       return rates["3"] ?? rates["6"] ?? 1; // for a block or three from now; a quiet test network may have no estimate
     },
+    transaction: async (chain, txid) => (await (await call(chain, `/tx/${txid}/hex`)).text()).trim(),
     async submit(chain, tx) {
       const txid = await (await call(chain, "/tx", { method: "POST", body: tx })).text();
       return { accepted: /^[0-9a-f]{64}$/.test(txid.trim()) };

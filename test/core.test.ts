@@ -1,9 +1,9 @@
 // The wallet core (SPEC 2, 3, 4, 7.5, 11 W1/W3/W7): one message in, at most one out. Everything a wallet must
 // get right whatever the carrier. Driven directly, with hand-written handlers and no carrier.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ByowError, SDK_ERROR_CODES, WIRE_ERRORS, type ErrorCode, type WireErrorCode } from "../src/protocol.js";
-import { assertWanted, createWalletCore, type Asker, type Handler, type HandlerContext, type Outcome, type WalletCoreOptions } from "../src/wallet/core.js";
+import { assertWanted, createWalletCore, failure, type Asker, type Handler, type HandlerContext, type Outcome, type WalletCore, type WalletCoreOptions } from "../src/wallet/core.js";
 
 const SITE = "https://site.example";
 const ASKER: Asker = { origin: SITE, originProof: "browser", carrier: "window" };
@@ -627,6 +627,29 @@ describe("error hygiene", () => {
     const out = await core.handle(msg("i1", "test_i"), ASKER);
     expect(code(out)).toBe(-32603);
     expect(JSON.stringify(out.response)).not.toContain("SECRET");
+  });
+});
+
+describe("what went wrong in the wallet", () => {
+  const boom = new Error("the signer signed something else");
+  const broken = { test_broken: () => { throw boom; }, test_wrapped: () => { throw failure("The wallet could not prepare the transaction.", boom); }, test_no: () => { throw new ByowError("user_rejected", "No."); } };
+  const call = (core: WalletCore, method: string) => core.handle({ jsonrpc: "2.0", id: "1", method, params: {} }, ASKER);
+
+  it("reaches the wallet's author, with its reason, and never the site", async () => {
+    const heard: unknown[] = [];
+    const { core } = make({ onError: (e, method) => void heard.push([method, e]) }, broken);
+    for (const method of ["test_broken", "test_wrapped"]) expect(JSON.stringify((await call(core, method)).response)).not.toContain("signer");
+    await call(core, "test_no"); // a person's no is nothing going wrong
+    expect(heard).toEqual([["test_broken", boom], ["test_wrapped", boom]]);
+  });
+
+  it("goes to the wallet's own console by default, and a report that throws changes nothing", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await call(make({}, broken).core, "test_broken");
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("test_broken"), boom);
+    log.mockRestore();
+    const { core } = make({ onError: () => { throw new Error("again"); } }, broken);
+    expect((await call(core, "test_broken")).code).toBe("internal");
   });
 });
 

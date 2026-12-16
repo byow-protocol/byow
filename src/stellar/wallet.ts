@@ -4,10 +4,10 @@
 
 import { fromBase64, toBase64 } from "../base64.js";
 import { ByowError } from "../protocol.js";
-import { assertOwnSignIn, signInText } from "../signin.js";
+import { assertOwnSignIn, hostOrigin, signInText } from "../signin.js";
 import type { HandlerSet } from "../wallet/combine.js";
 import { assertWanted, type Handler, type HandlerContext } from "../wallet/core.js";
-import { messageRows, type Review, type Row } from "../wallet/review.js";
+import { messageRows, withNetwork, type Review, type Row } from "../wallet/review.js";
 import {
   STELLAR_ACCOUNT_NAME,
   STELLAR_CHAINS,
@@ -23,9 +23,9 @@ import {
   type StellarSignResult,
   type StellarSignatureResult,
 } from "./profile.js";
-import { accountKey } from "./strkey.js";
+import { accountKey, plainAccount } from "./strkey.js";
 import { hashMessage, verifySignature } from "./verify.js";
-import { Unreadable, readTransaction, transactionHash, withSignatures, type Asset, type Operation, type Transaction } from "./xdr.js";
+import { Unreadable, feeOf, readTransaction, transactionHash, withSignatures, type Asset, type Operation, type Transaction } from "./xdr.js";
 
 /** What the 32 bytes are, for a signer that shows or rebuilds them itself (a hardware device). */
 export type StellarSigning = { kind: "transaction"; chain: string; /** The whole envelope, base64. */ xdr: string } | { kind: "message"; chain: string; message: Uint8Array };
@@ -33,8 +33,8 @@ export type StellarSigning = { kind: "transaction"; chain: string; /** The whole
 export interface StellarSigner {
   /** CAIP-2 chains this signer will act on, e.g. ["stellar:testnet"]. */
   chains: string[];
-  /** `signer` when the key this wallet holds is not the account's own but another that may sign for it. */
-  getAccount(): Promise<{ address: string; signer?: string }>;
+  /** The account on this chain. `signer` when the key this wallet holds is not the account's own but another that may sign for it. */
+  getAccount(chain: string): Promise<{ address: string; signer?: string }>;
   /** Sign 32 bytes with the key: 64 bytes of ed25519 signature. The kit made the hash, and checks the answer. */
   sign(hash: Uint8Array, what: StellarSigning): Promise<Uint8Array>;
 }
@@ -154,7 +154,7 @@ export function describeTx(tx: Transaction, chain: string, address: string): Row
         break;
     }
     const from = op.source ?? tx.source;
-    if (from !== address) row("From", from, "This is not the account you are signing with.");
+    if (from !== address) row("From", from, plainAccount(from) === address ? undefined : "This is not the account you are signing with.");
   };
   tx.operations.forEach((op, i) => {
     if (tx.operations.length > 1) row("Step", `${i + 1} of ${tx.operations.length}`);
@@ -168,7 +168,7 @@ export function describeTx(tx: Transaction, chain: string, address: string): Row
   if (tx.minTime) row("Not before", day(tx.minTime));
   if (tx.maxTime) row("Valid until", day(tx.maxTime));
   else row("Valid until", "Never expires", "Once signed, the site can send this at any time, even long from now.");
-  if (tx.feeSource && tx.feeSource !== address) row("Fee paid by", tx.feeSource);
+  if (tx.feeSource && plainAccount(tx.feeSource) !== address) row("Fee paid by", tx.feeSource);
   row("Network", STELLAR_CHAINS[chain]?.name ?? chain);
   return rows;
 }
@@ -197,8 +197,8 @@ export function stellarHandlers(o: StellarWalletOptions): HandlerSet {
   const supported = (chain: string): void => {
     if (!o.signer.chains.includes(chain)) throw new ByowError("unsupported_chain", `${chain} is not supported by this wallet.`, { supported: o.signer.chains });
   };
-  const account = async () => {
-    const a = await o.signer.getAccount();
+  const account = async (chain: string) => {
+    const a = await o.signer.getAccount(chain);
     return { address: a.address, key: a.signer ?? a.address };
   };
   type Held = Awaited<ReturnType<typeof account>>;
@@ -219,8 +219,8 @@ export function stellarHandlers(o: StellarWalletOptions): HandlerSet {
     const p = validateConnectParams(params);
     supported(p.chain);
     if (p.challenge !== undefined && ctx.origin === null) throw new ByowError("bad_params", "A sign-in proof needs an origin to be bound to, and this request has none.");
-    const a = await account();
-    if (!(await o.review.connect({ ...who(ctx), chain: p.chain, address: a.address, ...(p.challenge === undefined ? {} : { challenge: p.challenge }) }))) throw declined();
+    const a = await account(p.chain);
+    if (!(await o.review.connect({ ...who(ctx), chain: p.chain, network: STELLAR_CHAINS[p.chain]!.name, address: a.address, ...(p.challenge === undefined ? {} : { challenge: p.challenge }) }))) throw declined();
     assertWanted(ctx, now);
     if (p.challenge === undefined) return { address: a.address };
     // The wallet writes the origin it saw. The site never supplies it, so a proof cannot be collected for use elsewhere.
@@ -235,8 +235,8 @@ export function stellarHandlers(o: StellarWalletOptions): HandlerSet {
     supported(p.chain);
     const message = p.message !== undefined ? new TextEncoder().encode(p.message) : fromBase64(p.data)!;
     assertOwnSignIn(new TextDecoder().decode(message), ctx.origin);
-    const a = await account();
-    if (!(await o.review.sign({ what: "message", ...who(ctx), chain: p.chain, address: a.address, ...(p.account ? { askedAccount: p.account } : {}), rows: messageRows(message) }))) throw declined();
+    const a = await account(p.chain);
+    if (!(await o.review.sign({ what: "message", ...who(ctx), chain: p.chain, network: STELLAR_CHAINS[p.chain]!.name, address: a.address, ...(p.account ? { askedAccount: p.account } : {}), rows: messageRows(message) }))) throw declined();
     assertWanted(ctx, now);
     assertAccount(p.account, a);
     return { signature: toBase64(await sign(a.key, hashMessage(message), { kind: "message", chain: p.chain, message })), ...signedAs(a, p.account) };
@@ -255,24 +255,24 @@ export function stellarHandlers(o: StellarWalletOptions): HandlerSet {
       unread = e.operation ? `This wallet cannot show you what ${e.operation} does.` : `This wallet cannot read this transaction: ${e.message}.`;
     }
     const domain = tx && loginDomain(tx);
-    if (domain !== null && !(o.allowLogin?.(domain, ctx.origin) ?? (ctx.origin !== null && domain.toLowerCase() === new URL(ctx.origin).host))) {
+    if (domain !== null && !(o.allowLogin?.(domain, ctx.origin) ?? (ctx.origin !== null && hostOrigin(domain, ctx.origin) === ctx.origin))) {
       throw new ByowError("unsupported_tx", `This would sign you in to ${domain.slice(0, 64)}, which is not the site that is asking.`);
     }
-    const a = await account();
-    const rows =
-      o.describe?.(p.xdr, p.chain, tx) ??
-      (domain !== null ? [{ label: "Action", value: `Sign in to ${domain}` }, { label: "Network", value: STELLAR_CHAINS[p.chain]!.name }] : tx ? describeTx(tx, p.chain, a.address) : unsupported(unread));
-    if (tx && tx.fee > maxFee) unsupported("The fee is above what this wallet will sign.");
+    const fee = feeOf(envelope);
+    if (fee > maxFee) unsupported("The fee is above what this wallet will sign.");
+    const a = await account(p.chain);
+    const { coin, name } = STELLAR_CHAINS[p.chain]!;
+    const rows = withNetwork(o.describe?.(p.xdr, p.chain, tx) ?? (domain !== null ? [{ label: "Action", value: `Sign in to ${domain}` }] : tx ? describeTx(tx, p.chain, a.address) : unsupported(unread)), name);
     const submit = p.submit && !!o.network && domain === null;
-    const coin = STELLAR_CHAINS[p.chain]!.coin;
     const approved = await o.review.sign({
       what: "transaction",
       ...who(ctx),
       chain: p.chain,
+      network: STELLAR_CHAINS[p.chain]!.name,
       address: a.address,
       ...(p.account ? { askedAccount: p.account } : {}),
       rows,
-      ...(tx && domain === null ? { fee: `up to ${formatAmount(tx.fee)} ${coin}` } : {}),
+      ...(domain === null ? { fee: `up to ${formatAmount(fee)} ${coin}` } : {}),
       submit,
     });
     if (!approved) throw declined();

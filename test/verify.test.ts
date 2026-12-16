@@ -2,7 +2,7 @@ import { Wallet, hashes } from "xrpl";
 import { decode, encode } from "ripple-binary-codec";
 import { describe, expect, it, vi } from "vitest";
 import { ByowError } from "../src/protocol.js";
-import { createWalletCore, createWalletServer } from "../src/wallet/index.js";
+import { createWalletCore, createWalletServer, type SignView } from "../src/wallet/index.js";
 import { describeTx, signInTransaction, type Row } from "../src/xrpl/profile.js";
 import { seedSigner } from "../src/xrpl/signer.js";
 import { xrplHandlers, type XrplNetwork, type XrplReview } from "../src/xrpl/wallet.js";
@@ -840,7 +840,6 @@ describe("signing through the kit, then checking the blob", () => {
     const r = await w.call("xrpl_signTransaction", params());
     expect(r.error).toBeDefined();
     expect(r.error.code).toBe(E.unsupported_tx); // SPEC 5.4
-    expect(w.reviews()).toBe(0);
   });
 
   it("a wallet widened to a higher ceiling signs the fee below it", async () => {
@@ -955,14 +954,18 @@ describe("review findings: regression tests", () => {
     const r = await w.call("xrpl_signTransaction", pay());
     expect(r.error).toMatchObject({ code: E.internal });
     expect(JSON.stringify(r)).not.toMatch(/activated|funded|XRP/);
-    expect(w.reviews()).toBe(0);
+    // Nor does it answer at once, which would say the same thing without words: the user is told first, and the site after they have acted.
+    expect(w.reviews()).toBe(1);
   });
 
   it("refuses a hostile RPC's fee, an expiry far in the future, and a non-uint32 sequence", async () => {
     const big = await rig({ fee: "1000000" }); // 1 XRP > the default 0.1 XRP ceiling
     const refused = await big.call("xrpl_signTransaction", pay());
-    expect(refused.error).toBeDefined();
-    expect(big.reviews()).toBe(0);
+    expect(refused.error.code).toBe(E.unsupported_tx);
+    expect(big.reviews()).toBe(1); // the number came from the network, so the user hears of it first
+    const own = await rig();
+    expect((await own.call("xrpl_signTransaction", pay({ Fee: "1000000" }))).error.code).toBe(E.unsupported_tx);
+    expect(own.reviews()).toBe(0); // the site's own number says nothing about the account: refused outright
     const lls = async (v: number) => (await rig({ fill: async () => ({ Fee: "12", Sequence: 7, LastLedgerSequence: v, ledgerIndex: 4900 }) })).call("xrpl_signTransaction", pay());
     expect((await lls(4294967295)).error.code).toBe(E.internal); // never expires
     expect((await lls(4900)).error.code).toBe(E.internal); // already expired
@@ -992,5 +995,49 @@ describe("review findings: regression tests", () => {
     expect((await w.call("xrpl_signTransaction", pay())).error).toBeUndefined();
     expect((await w.call("xrpl_signTransaction", pay())).error.code).toBe(4400);
     expect(w.reviews()).toBe(1);
+  });
+});
+
+describe("review findings, December 2026", () => {
+  const wallet = (chains: string[], describe?: (tx: Record<string, unknown>) => { label: string; value: string }[]) => {
+    const shown: SignView[] = [];
+    const core = createWalletCore({
+      info: { name: "T", chains },
+      ...xrplHandlers({
+        signer: seedSigner(ED_SEED, chains),
+        network: { fill: async () => ({ Fee: "12", Sequence: 7, LastLedgerSequence: 5000, ledgerIndex: 4900 }) },
+        review: { connect: async () => true, sign: async (v) => (shown.push(v), true) },
+        ...(describe ? { describe } : {}),
+      }),
+    });
+    return { shown, call: async (chain: string, tx_json: object) => (await core.handle({ jsonrpc: "2.0", id: "x", method: "xrpl_signTransaction", params: { chain, tx_json } }, { origin: ORIGIN, originProof: "browser", carrier: "page" })).response as any };
+  };
+  const everything = (tx: Record<string, unknown>) => Object.entries(tx).map(([label, v]) => ({ label, value: String(v) }));
+
+  it("SECURITY: a request for a test network cannot be made to fit the real ledger, where the same key has an account", async () => {
+    const tx = { TransactionType: "Payment", Destination: platform, Amount: "1000000000" };
+    const both = ["xrpl:0", "xrpl:1"];
+    // Without this rule the two would be the same bytes: below network id 1024 nothing in a transaction says which ledger it is for.
+    for (const fits of [{ Sequence: 91234567 }, { LastLedgerSequence: 101000000 }, { TicketSequence: 91234567, Sequence: 0 }]) {
+      const w = wallet(both, everything);
+      expect((await w.call("xrpl:1", { ...tx, ...fits })).error, JSON.stringify(fits)).toMatchObject({ code: E.unsupported_tx, message: expect.stringContaining("real ledger") });
+      expect(w.shown).toEqual([]);
+      expect((await wallet(both, everything).call("xrpl:0", { ...tx, ...fits })).error).toBeUndefined(); // on the real one the site may choose them
+      expect((await wallet(["xrpl:1", "xrpl:2"], everything).call("xrpl:1", { ...tx, ...fits })).error).toBeUndefined(); // and where there is no real one
+      expect((await wallet([...both, "xrpl:21338"], everything).call("xrpl:21338", { ...tx, ...fits })).error).toBeUndefined(); // and where a transaction names its network
+    }
+    expect((await wallet(both).call("xrpl:1", tx)).error).toBeUndefined();
+  });
+
+  it("says which network it is for, whoever wrote the rows: real money and test money look alike without it", async () => {
+    const tx = { TransactionType: "Payment", Destination: platform, Amount: "1000000" };
+    for (const [chain, name] of [["xrpl:0", "XRP Ledger"], ["xrpl:1", "XRP Ledger Testnet"], ["xrpl:21337", "Xahau"], ["xrpl:4242", "XRPL network 4242"]] as const) {
+      for (const describe of [undefined, everything]) {
+        const w = wallet([chain], describe);
+        await w.call(chain, tx);
+        expect(w.shown[0]!.rows.at(-1), chain).toEqual({ label: "Network", value: name });
+        expect(w.shown[0]!.network).toBe(name);
+      }
+    }
   });
 });

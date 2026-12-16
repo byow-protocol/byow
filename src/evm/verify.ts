@@ -24,6 +24,7 @@ import {
   validateSendParams,
   validateTypedDataParams,
   type EvmTx,
+  type EvmTxInput,
 } from "./profile.js";
 import { assertChain, isRevert, rpcFor, type Ask, type RpcSource } from "./rpc.js";
 import { SIGNATURE_VALIDATOR } from "./validator.js";
@@ -128,7 +129,7 @@ const KNOWN_FIELDS = new Set(["to", "value", "data", "gas", "gasPrice", "maxFeeP
  * means none), any gas, fee or nonce the site set must be unchanged, and it must be for this chain. `from` is proven by the
  * signature. Use it on a server that kept the request, before submitting `raw` yourself.
  */
-export function checkSignedTx(requested: EvmTx, raw: string, o: { chain: string; account?: string }): TxCheck {
+export function checkSignedTx(requested: EvmTxInput, raw: string, o: { chain: string; account?: string }): TxCheck {
   const no = (reason: string): TxCheck => ({ ok: false, reason });
   const asked = validateSendParams(prepareParams(EVM_SEND, { chain: o.chain, tx: requested, ...(o.account === undefined ? {} : { account: o.account }) }));
   if (!isHex(raw)) return no("raw is not hex");

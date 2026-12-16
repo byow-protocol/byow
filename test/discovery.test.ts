@@ -51,8 +51,21 @@ describe("resolveWallet", () => {
     expect(() => resolveWallet("localhost:5174", { allowInsecureLocalhost: false })).toThrow(); // dev mode off
   });
 
+  it("takes an address with its path and without its https://, exactly as typed", () => {
+    expect(resolveWallet("wallet.example/app").href).toBe("https://wallet.example/app");
+    expect(resolveWallet("wallet.example/").href).toBe("https://wallet.example/");
+    expect(resolveWallet("shared.example:8443/~alice/?x=1#y").href).toBe("https://shared.example:8443/~alice/?x=1#y");
+    expect(resolveWallet("localhost:5400/?mock=1").href).toBe("http://localhost:5400/?mock=1");
+    expect(() => resolveWallet("localhost:5400/", { allowInsecureLocalhost: false })).toThrow();
+  });
+
   it("refuses javascript:, data:, file: and credentials, whether or not they look like a domain", () => {
     for (const bad of [
+      "trusted.example/@evil.example",
+      "javascript:alert(1)/",
+      "//evil.example/",
+      "wallet.example\\evil.example/",
+      "user:pass@wallet.example/app",
       "javascript:alert(1)",
       "JavaScript:alert(1)",
       "data:text/html,<script>alert(1)</script>",

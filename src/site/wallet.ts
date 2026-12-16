@@ -40,6 +40,8 @@ export interface CallSpec extends RequestToSend {
 export interface Carrier {
   readonly kind: CarrierKind;
   call(spec: CallSpec): Promise<{ result: unknown; info: WalletInfo }>;
+  /** Put away whatever is still open, when nothing is being asked. */
+  close?(): void;
 }
 
 export interface ByowOptions extends WindowOptions {
@@ -160,6 +162,14 @@ export class ByowWallet {
       return Promise.reject(e);
     }
     return this.send([request]).then(({ result }) => result as never);
+  }
+
+  /**
+   * Close the wallet's window. It stays a little while after an answer, so that your next request can use it instead of opening another:
+   * call this when there is none. Does nothing while a request is waiting, or where there is no window.
+   */
+  close(): void {
+    this.carrier.close?.();
   }
 
   /** Validate a request before a wallet ever hears about it. */

@@ -213,6 +213,7 @@ export function validateSendParams(params: unknown): EvmSendParams {
 // What a developer writes, as what travels: bigints become hex (in a transaction) or decimal text (in typed data).
 
 const quantity = (v: unknown, name: string): unknown => {
+  if (typeof v === "number" && !Number.isInteger(v)) return badParams(`tx.${name} is a whole number of the smallest unit (1 coin is 10n ** 18n of value)`);
   if (typeof v === "number" && !Number.isSafeInteger(v)) return badParams(`tx.${name} is too large for a number: use a bigint`);
   if (typeof v !== "bigint" && typeof v !== "number") return v;
   if (v < 0 || BigInt(v) > MAX_UINT256) return badParams(`tx.${name} is out of range`);

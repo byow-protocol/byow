@@ -44,6 +44,7 @@ await mine(110);
 const network: BitcoinNetwork = {
   coins: async (_chain, address) => (await rpc("scantxoutset", ["start", [`addr(${address})`]])).unspents.map((u: any) => ({ txid: u.txid, vout: u.vout, value: BigInt(Math.round(u.amount * 1e8)) })),
   feeRate: async () => 3,
+  transaction: async (_chain, txid) => rpc("getrawtransaction", [txid]),
   submit: async (_chain, tx) => ({ accepted: typeof (await rpc("sendrawtransaction", [tx])) === "string" }),
 };
 const SITE = "https://site.example";

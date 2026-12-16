@@ -78,7 +78,7 @@ describe("link through a mailbox", () => {
     // What a server would do with the proof.
     const check = verifySignIn(r.proof!, { origin: SITE, chain: "xrpl:1", challenge: CHALLENGE });
     expect(check).toMatchObject({ ok: true, address: r.address, masterKey: true });
-    expect(verifySignIn(r.proof!, { origin: "https://evil.example", chain: "xrpl:1", challenge: CHALLENGE })).toEqual({ ok: false, reason: "signed for a different origin" });
+    expect(verifySignIn(r.proof!, { origin: "https://evil.example", chain: "xrpl:1", challenge: CHALLENGE })).toEqual({ ok: false, reason: expect.stringContaining("another origin") });
   });
 
   it("signs a transaction the site verifies field by field", async () => {

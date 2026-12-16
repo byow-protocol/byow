@@ -34,6 +34,10 @@ export const networkIdFor = (chain: string): number | undefined => {
   return Number.isSafeInteger(id) && id > 1024 ? id : undefined;
 };
 
+const NETWORKS: Readonly<Record<string, string>> = { "xrpl:0": "XRP Ledger", "xrpl:1": "XRP Ledger Testnet", "xrpl:2": "XRP Ledger Devnet", "xrpl:21337": "Xahau", "xrpl:21338": "Xahau Testnet" };
+/** What people call this chain. */
+export const networkName = (chain: string): string => NETWORKS[chain] ?? `XRPL network ${chain.slice(XRPL_FAMILY.length + 1)}`;
+
 /** The coin a chain's drops are drops of. Xahau's is XAH; every other chain here is the XRP Ledger's. */
 export const nativeCoin = (chain?: string): "XRP" | "XAH" => (chain !== undefined && XAHAU_CHAINS.includes(chain) ? "XAH" : "XRP");
 

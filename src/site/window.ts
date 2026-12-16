@@ -16,7 +16,7 @@ import {
   parseMessage,
   rpcRequest,
 } from "../protocol.js";
-import { resolveWallet } from "./discovery.js";
+import { FRONT_DOOR_PATH, resolveWallet } from "./discovery.js";
 import type { CallSpec, Carrier, WalletInfo } from "./wallet.js";
 
 /**
@@ -72,9 +72,13 @@ export function prepareByow(): void {
 
 const CONTAINED_ENGINE = typeof navigator !== "undefined" && /AppleWebKit\//.test(navigator.userAgent);
 
-const NO_READY_HINT =
-  "The wallet never said ready. Usual causes: this site sends Cross-Origin-Opener-Policy: same-origin (use same-origin-allow-popups), " +
-  "the URL is not a BYOW wallet, or the window was closed.";
+const neverReady = (url: URL): ByowError =>
+  new ByowError(
+    "timeout",
+    `The wallet at ${url.href.slice(0, 200)} never said ready. Usual causes: ` +
+      (url.pathname === FRONT_DOOR_PATH ? `nothing answers at ${FRONT_DOOR_PATH}, which is where a wallet named by its domain is looked for; ` : "the URL is not a BYOW wallet; ") +
+      "this site sends Cross-Origin-Opener-Policy: same-origin (use same-origin-allow-popups); or the window was closed.",
+  );
 
 // The site has stopped listening, so the wallet window must not keep a live approve button: a user who approves
 // after this would sign something the site already reported as failed.
@@ -99,6 +103,7 @@ export function windowCarrier(walletUrl: string | URL, options: WindowOptions = 
   };
   const windowName = "byow-" + newId().slice(0, 12);
   let busy = false;
+  let lastWindow: Window | null = null;
   if (opts.isolateOpener) prepareByow();
 
   /** Must run synchronously inside the user's click: any await before window.open and browsers block it. */
@@ -115,6 +120,9 @@ export function windowCarrier(walletUrl: string | URL, options: WindowOptions = 
 
   return {
     kind: "window",
+    close() {
+      if (!busy) lastWindow?.close();
+    },
     call(spec: CallSpec) {
       if (busy) return Promise.reject(new ByowError("busy", "A request is already in flight on this wallet handle."));
       // Everything up to and including openPopup is synchronous on purpose.
@@ -126,7 +134,8 @@ export function windowCarrier(walletUrl: string | URL, options: WindowOptions = 
       }
       busy = true;
       const { win, host, isolation } = opened;
-      const chan = new Channel(host, win, url.origin, opts);
+      lastWindow = win;
+      const chan = new Channel(host, win, url, opts);
       return (async () => {
         try {
           if (opts.requireContainedIsolation && isolation !== "contained") {
@@ -172,7 +181,7 @@ class Channel {
   constructor(
     private readonly host: Window,
     private readonly win: Window,
-    private readonly expectedOrigin: string,
+    private readonly url: URL,
     private readonly opts: { allowCrossOriginRedirect: boolean; allowOrigin?: (o: string) => boolean },
   ) {
     // Replies may come to the opener (the isolating iframe) or, from wallets that answer `event.source`,
@@ -193,13 +202,13 @@ class Channel {
         clearTimeout(t);
         clearInterval(gone);
       };
-      const t = setTimeout(() => this.onFatal?.(new ByowError("timeout", NO_READY_HINT)), timeoutMs);
+      const t = setTimeout(() => this.onFatal?.(neverReady(this.url)), timeoutMs);
       // A window that stays closed will never speak: the user shut it, or a COOP header cut it off (which looks the same from
       // here). Either way there is nothing to wait for. Three looks in a row, so that a window still opening is not mistaken.
       let looks = 0;
       const gone = setInterval(() => {
         looks = this.win.closed ? looks + 1 : 0;
-        if (looks >= 3) this.onFatal?.(new ByowError("timeout", NO_READY_HINT));
+        if (looks >= 3) this.onFatal?.(neverReady(this.url));
       }, 300);
       this.onReady = (w) => {
         done();
@@ -248,8 +257,8 @@ class Channel {
     const msg = parseMessage(ev.data);
     if (msg.kind === "ready") {
       if (this.pinned) return;
-      if (!this.opts.allowCrossOriginRedirect && ev.origin !== this.expectedOrigin) {
-        this.onFatal?.(new ByowError("origin_mismatch", `The wallet redirected away from ${this.expectedOrigin} to ${ev.origin}.`, { expected: this.expectedOrigin, actual: ev.origin }));
+      if (!this.opts.allowCrossOriginRedirect && ev.origin !== this.url.origin) {
+        this.onFatal?.(new ByowError("origin_mismatch", `The wallet redirected away from ${this.url.origin} to ${ev.origin}.`, { expected: this.url.origin, actual: ev.origin }));
         return;
       }
       if (this.opts.allowOrigin && !this.opts.allowOrigin(ev.origin)) {

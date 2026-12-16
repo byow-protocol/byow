@@ -9,6 +9,7 @@ import { keySigner } from "../src/evm/signer.js";
 import { checkSignedTx, evmVerified } from "../src/evm/verify.js";
 import { describeTx, describeTypedData, evmHandlers, formatUnits, type EvmNetwork } from "../src/evm/wallet.js";
 import { signInText } from "../src/signin.js";
+import type { SignView } from "../src/wallet/index.js";
 import { CHAIN, KEY, ME, NONCE, OTHER, OTHER_KEY, SHOP, SITE, TOKEN, ask, direct, evmWallet, network, signerWith } from "./support/evm.js";
 
 const site = (core: Parameters<typeof direct>[0], sent: any[] = []) => new ByowWallet(direct(core, SITE, sent), { profiles: [evmVerified({ origin: SITE })] });
@@ -185,12 +186,27 @@ describe("the network adapter is untrusted", () => {
     for (const fill of [{ ...ok, nonce: -1n }, { ...ok, nonce: 7 }, { ...ok, gas: undefined }, { ...ok, gas: 1n << 50n }, { ...ok, maxFeePerGas: "9" }, { nonce: 7n, gas: 21000n }, null, {}]) {
       const { r, shown } = await withFill(fill);
       expect(code(r), JSON.stringify(fill, (_k, v) => (typeof v === "bigint" ? `${v}n` : v))).toBe(E.internal);
-      expect(shown).toEqual([]);
+      expect(shown[0]!.rows[0]).toMatchObject({ label: "Problem", warn: "Nothing will be signed." }); // the user hears it, before the site hears anything
     }
     const w = evmWallet({ network: { fill: async () => { throw new Error("insufficient funds for 0x2c75"); } } });
     const r = await ask(w.core, "eth_sendTransaction", { chain: CHAIN, tx: { to: SHOP } });
     expect(code(r)).toBe(E.internal);
     expect(JSON.stringify(r)).not.toMatch(/funds|2c75/);
+  });
+
+  it("SECURITY: nothing that depends on the account is answered before the user has acted: too little money, a call that would fail, a fee it drives up", async () => {
+    for (const fill of [async () => { throw new Error("insufficient funds"); }, async () => ({ nonce: 7n, gas: 1n << 39n, maxFeePerGas: 1n << 40n, maxPriorityFeePerGas: 1n }), network.fill]) {
+      let act: (b: boolean) => void = () => {};
+      let answered = false;
+      const shown: SignView[] = [];
+      const core = evmWallet({ network: { fill }, review: { connect: async () => true, sign: (v) => (shown.push(v), new Promise((r) => (act = r))) } }).core;
+      const answer = ask(core, "eth_sendTransaction", { chain: CHAIN, tx: { to: SHOP, value: "0x1" } }).then((r) => ((answered = true), r));
+      await vi.waitFor(() => expect(shown).toHaveLength(1));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(answered).toBe(false);
+      act(false);
+      expect(code(await answer)).toBe(E.user_rejected); // the same answer each time
+    }
   });
 
   it("cannot make the user pay an absurd fee, whoever chose it; the ceiling follows the chain and the wallet can set its own", async () => {
@@ -362,7 +378,7 @@ describe("what the user reads", () => {
   it("a wallet can explain more than the default does, or refuse", async () => {
     const w = evmWallet({ describe: (tx) => (tx.data?.startsWith("0xd0e30db0") ? [{ label: "Action", value: "Wrap XRP" }] : undefined) });
     await ask(w.core, "eth_sendTransaction", { chain: CHAIN, tx: { to: TOKEN, data: "0xd0e30db0", value: "0x1" } });
-    expect(w.shown[0]!.rows).toEqual([{ label: "Action", value: "Wrap XRP" }]);
+    expect(w.shown[0]!.rows).toEqual([{ label: "Action", value: "Wrap XRP" }, { label: "Network", value: "XRPL EVM Testnet" }]); // which network is always said
   });
 
   it("formats amounts exactly", () => {

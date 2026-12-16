@@ -8,7 +8,7 @@
 // There is no parser here to disagree with another parser. The verifier knows every field but the time, so it
 // writes the text it expects and compares.
 
-import { ByowError } from "./protocol.js";
+import { ByowError, safeText } from "./protocol.js";
 
 /** A site's nonce. Letters and digits only: ERC-4361 allows nothing else. `newChallenge()` makes one. */
 export const TEXT_CHALLENGE_RE = /^[A-Za-z0-9]{8,128}$/;
@@ -58,10 +58,18 @@ const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
 /** "https://site.example/" and "https://site.example" are the same origin. A list is every origin this site serves. */
 export function ownOrigins(origin: string | readonly string[]): string[] {
   return (typeof origin === "string" ? [origin] : [...origin]).map((o) => {
-    const u = new URL(o); // a site that configured something that is not an origin should hear about it
+    // A site that configured something else should hear about it, and not that every proof is wrong.
+    if (!/^[a-z][a-z0-9+.-]*:\/\/[^\s]/i.test(o) || !URL.canParse(o)) throw new TypeError(`origin has to be written in full, like https://your.site (got "${o}")`);
+    const u = new URL(o);
     return u.origin === "null" ? o : u.origin; // an app's own scheme has no URL.origin
   });
 }
+
+/** Why a proof for another site is refused, with both names in it: half the time it is the server that is configured for another site. */
+export const wrongOrigin = (signed: unknown, want: string | readonly string[]): string => `signed for another origin: ${safeText(String(signed), 100) || "none"}, and this site is ${ownOrigins(want).join(" or ")}`;
+
+/** Why another key's proof is refused, in every family. */
+export const NOT_OWN_KEY = "signed by a key that is not this account's own, and nobody has asked the chain whether it may act for this account";
 
 /** The origin a checking profile expects: what it was given, or the page's own. */
 export function expectedOrigin(origin: string | readonly string[] | undefined): string | readonly string[] {
@@ -96,21 +104,23 @@ export function checkSignInText(text: unknown, want: TextExpectation): TextCheck
   const ms = UTC_TIME.test(issuedAt) ? Date.parse(issuedAt) : NaN;
   if (!Number.isFinite(ms)) return no("the sign-in text has no usable time");
   const expected = ownOrigins(want.origin).map((origin) => signInText({ origin, blockchain: want.blockchain, address: want.address, reference: want.reference, challenge: want.challenge, issuedAt }));
-  if (!expected.includes(text)) return no(difference(text, expected[0] ?? ""));
+  if (!expected.includes(text)) return no(difference(text, expected[0] ?? "", want.origin));
   const iat = Math.floor(ms / 1000);
   const age = checkAge(iat, want);
   return age ? no(age) : { ok: true, iat };
 }
 
 /** Which line is wrong, for whoever reads the log. */
-function difference(text: string, expected: string): string {
+function difference(text: string, expected: string, origin: string | readonly string[]): string {
   const got = text.split("\n");
   const want = expected.split("\n");
   const at = want.findIndex((line, i) => got[i] !== line);
   switch (at) {
     case 0:
-    case 4:
-      return "signed for a different origin";
+    case 4: {
+      const signed = /^URI: (.*)$/.exec(got[4] ?? "")?.[1] ?? "";
+      return got[4] === want[4] ? "not the sign-in text this protocol defines" : wrongOrigin(signed, origin);
+    }
     case 1:
       return "the sign-in text names a different address";
     case 6:
@@ -125,6 +135,19 @@ function difference(text: string, expected: string): string {
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
 /**
+ * The origin that a host written without a scheme means, to the site that is asking: https. Only on localhost, where development runs on
+ * http, does it mean whatever the page that asks is on. null when it is not a host.
+ */
+export function hostOrigin(host: string, asking: string): string | null {
+  if (!/^[^\s/?#@\\]+$/.test(host)) return null;
+  try {
+    return ownOrigins(`${LOCAL.test(host) ? asking.slice(0, asking.indexOf(":")) : "https"}://${host}`)[0]!;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * For a wallet, before it shows a message a site asked it to sign: if the message is a sign-in, it must be a sign-in
  * to the site that is asking. Otherwise one site could have a user sign their way into another. Text that uses the
  * words of a sign-in without being a well-formed one is refused too. Anything else passes. Throws bad_params.
@@ -134,10 +157,8 @@ export function assertOwnSignIn(text: string, origin: string | null): void {
   const m = /^(?:([a-zA-Z][a-zA-Z0-9+.-]*):\/\/)?([^\s/?#@]+) wants you to sign in with your [^\n]+ account:\n/.exec(text);
   let claimed: string | null = null;
   if (m && origin !== null) {
-    // No scheme means https. On localhost, where development runs on http, a bare host means the page that is asking.
-    const scheme = m[1] ?? (LOCAL.test(m[2]!) ? origin.slice(0, origin.indexOf(":")) : "https");
     try {
-      claimed = ownOrigins(`${scheme}://${m[2]}`)[0]!;
+      claimed = m[1] ? ownOrigins(`${m[1]}://${m[2]}`)[0]! : hostOrigin(m[2]!, origin);
     } catch {
       /* not a host */
     }

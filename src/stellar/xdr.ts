@@ -138,7 +138,7 @@ class Reader {
     const type = this.uint32();
     if (type === 0) return "native";
     if (type !== 1 && type !== 2) throw new Unreadable("an asset is of a kind this does not know");
-    const code = new TextDecoder().decode(this.raw(type === 1 ? 4 : 12)).replace(/\0+$/, "");
+    const code = String.fromCharCode(...this.raw(type === 1 ? 4 : 12)).replace(/\0+$/, ""); // byte for byte: a text decoder would drop some
     if (!/^[A-Za-z0-9]+$/.test(code) || (type === 2 && code.length < 5)) throw new Unreadable("an asset code is not letters and digits");
     return { code, issuer: this.account() };
   }
@@ -246,6 +246,14 @@ function transaction(r: Reader): Transaction {
   for (let i = 0; i < n; i++) tx.operations.push(operation(r));
   if (r.uint32() !== 0) throw new Unreadable("the transaction carries contract data this cannot read");
   return tx;
+}
+
+/** The most a transaction can cost, whatever it does: that part is readable even when the rest is not. */
+export function feeOf(e: Envelope): bigint {
+  const r = new Reader(e.signed);
+  r.uint32(); // the type
+  r.muxed(); // who pays
+  return e.type === ENVELOPE_FEE_BUMP ? r.int64() : BigInt(r.uint32());
 }
 
 /** Read what an envelope does. Throws Unreadable for anything this does not know completely, and never returns part of one. */

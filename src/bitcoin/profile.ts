@@ -56,6 +56,11 @@ export interface Recipient {
   address: string;
   amount: string;
 }
+/** As a developer writes it. */
+export interface RecipientInput {
+  address: string;
+  amount: string | bigint | number;
+}
 export interface BitcoinSendParams {
   chain: string;
   recipients: Recipient[];
@@ -134,7 +139,8 @@ export function validateSendParams(params: unknown): BitcoinSendParams {
   return { chain, recipients: list, ...account(params.account, chain) };
 }
 
-const OPTIONS = { allowUnknownInputs: true, allowUnknownOutputs: true, allowUnknownVersion: true, disableScriptCheck: true } as const;
+/** Records this code does not know are somebody else's, and are passed on as they are (BIP-174). */
+const OPTIONS = { allowUnknownInputs: true, allowUnknownOutputs: true, allowUnknownVersion: true, disableScriptCheck: true, unknown: "ignore", proprietary: "ignore" } as const;
 
 /** Read a PSBT. null when it is not one. */
 export function readPsbt(text: unknown): Transaction | null {
@@ -212,7 +218,7 @@ declare module "../protocol.js" {
   interface Methods {
     bip122_connect: { params: BitcoinConnectParams; result: BitcoinConnectResult };
     bip122_signMessage: { params: BitcoinMessageParams; result: BitcoinSignatureResult };
-    bip122_sendTransfer: { params: { chain: string; recipients: readonly { address: string; amount: string | bigint | number }[]; account?: string }; result: BitcoinSendResult };
+    bip122_sendTransfer: { params: { chain: string; recipients: readonly RecipientInput[]; account?: string }; result: BitcoinSendResult };
     bip122_signPsbt: { params: { chain: string; psbt: string; account?: string; submit?: boolean }; result: BitcoinPsbtResult };
   }
 }

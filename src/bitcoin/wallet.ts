@@ -3,7 +3,7 @@
 // segwit inside P2SH. Optional peer dependency: @scure/btc-signer.
 //
 // The network adapter is untrusted: what it says about coins is bounded, what it gives is spent only to the recipients the user
-// saw and back to the user, and a signature over a coin it described wrongly is one the network refuses.
+// saw and back to the user, and what several coins are worth is read from the transactions that made them.
 
 import { RawWitness, Script, SigHash, Transaction, selectUTXO } from "@scure/btc-signer";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
@@ -11,9 +11,9 @@ import { toBase64 } from "../base64.js";
 import { ByowError } from "../protocol.js";
 import { assertOwnSignIn, signInText } from "../signin.js";
 import type { HandlerSet } from "../wallet/combine.js";
-import { assertWanted, type Handler, type HandlerContext } from "../wallet/core.js";
-import { messageRows, type Review, type Row } from "../wallet/review.js";
-import { BITCOIN_CHAINS, fromHex, parseAddress, sameBytes, scriptAddress, toHex, type ParsedAddress } from "./address.js";
+import { assertWanted, failure, type Handler, type HandlerContext } from "../wallet/core.js";
+import { messageRows, problemRow, type Review, type Row } from "../wallet/review.js";
+import { BITCOIN, BITCOIN_CHAINS, fromHex, parseAddress, sameBytes, scriptAddress, toHex, type ParsedAddress } from "./address.js";
 import { ecdsaValid, fullSignature, hash160, schnorrValid, segwitHash, simpleSignature, taprootHash, toSign, verifyMessage } from "./bip322.js";
 import {
   BITCOIN_ACCOUNT_NAME,
@@ -33,6 +33,7 @@ import {
   type BitcoinSignatureResult,
   type Recipient,
 } from "./profile.js";
+import { MODIFIABLE, psbtBytes, psbtMaps } from "./psbt.js";
 import { checkSignedTransfer, keyMatches, spent } from "./verify.js";
 
 /** What the 32 bytes are, for a signer that shows or rebuilds them itself (a hardware device). */
@@ -41,7 +42,10 @@ export type BitcoinSigning = { kind: "message"; chain: string; message: string }
 export interface BitcoinSigner {
   /** CAIP-2 chains this signer will act on. BITCOIN, BITCOIN_TESTNET4 and BITCOIN_SIGNET are their names. */
   chains: string[];
-  /** One key has a different address on each kind of network. `publicKey` is 33 bytes of hex; for taproot, before the tweak. */
+  /**
+   * The account on this chain. `publicKey` is 33 bytes of hex; for taproot, before the tweak. Test networks need a key of their own: a
+   * Bitcoin signature does not say which network it is for, so with one key on both, the kit signs no transaction for the test one.
+   */
   getAccount(chain: string): Promise<{ address: string; publicKey: string }>;
   /**
    * Sign 32 bytes: 64 bytes of signature (r and s). "ecdsa" for a segwit address, with the account's key; "schnorr" for a taproot
@@ -61,6 +65,12 @@ export interface BitcoinNetwork {
   coins(chain: string, address: string): Promise<Coin[]>;
   /** Satoshis per virtual byte that gets a transaction mined soon. */
   feeRate(chain: string): Promise<number>;
+  /**
+   * The raw transaction with this id, hex. Asked for when a payment takes several coins of a segwit address. Each signature covers what its
+   * own coin is worth and not the others, so a server that lies about one at a time can turn a payment that is tried twice into a
+   * fortune in fees. The transaction that made a coin cannot lie: its id is its hash.
+   */
+  transaction(chain: string, txid: string): Promise<string>;
   /** Hand a signed transaction to the network. `accepted` is whether a node took it. Leave this out and the site submits. */
   submit?(chain: string, tx: string): Promise<{ accepted: boolean }>;
 }
@@ -79,8 +89,8 @@ export interface BitcoinWalletOptions {
 const unsupported = (why: string): never => {
   throw new ByowError("unsupported_tx", why);
 };
-/** Below this a coin costs more to spend than it is worth, and nodes will not pass it on. */
-const DUST = 546n;
+/** The least an output can hold for nodes to pass it on: three satoshis for each byte that it takes to make it and to spend it. */
+const dustLimit = (a: ParsedAddress): bigint => BigInt((9 + a.script.length + (a.lock.type === "pkh" || a.lock.type === "sh" ? 148 : 67)) * 3);
 
 /** 12345n -> "0.00012345 BTC" */
 export function formatSats(sats: bigint, chain: string): string {
@@ -98,8 +108,9 @@ export function describePsbt(tx: Transaction, chain: string, mine: ParsedAddress
   const own = coins.filter((c) => sameBytes(c.script, mine.script));
   const sum = (list: { amount: bigint }[]) => list.reduce((n, c) => n + c.amount, 0n);
   row("Action", "Sign a Bitcoin transaction");
-  // A segwit signature covers the amount of its own coin only. Lies about several could add up to a fee nobody saw.
-  const unproven = mine.lock.type !== "tr" && own.length > 1 && own.some((c) => !c.checked) ? "The site says what these coins are worth, and this wallet cannot check it." : undefined;
+  // A segwit signature covers its own coin's amount and no other. A site that describes a coin of yours as somebody else's, and the other one
+  // the next time, ends up with both signatures and a fee that neither screen showed.
+  const unproven = mine.lock.type !== "tr" && coins.length > 1 && coins.some((c) => !c.checked) ? "The site says whose coins these are and what they are worth, and this wallet cannot check it. The fee could be higher." : undefined;
   row("You spend", own.length ? formatSats(sum(own), chain) : "Nothing", own.length ? unproven : "None of the coins in it is yours.");
   if (own.length < coins.length) row("Others spend", formatSats(sum(coins) - sum(own), chain));
   for (let i = 0; i < tx.outputsLength; i++) {
@@ -131,7 +142,7 @@ export function bitcoinHandlers(o: BitcoinWalletOptions): HandlerSet {
   const now = o.now ?? Date.now;
   const maxFee = o.maxFee ?? 200_000n;
   const declined = () => new ByowError("user_rejected", "The user declined.");
-  const unprepared = () => new ByowError("internal", "The wallet could not prepare the transaction.");
+  const unprepared = (cause: unknown) => failure("The wallet could not prepare the transaction.", cause);
   const who = (ctx: HandlerContext) => ({ origin: ctx.origin, originProof: ctx.originProof });
   const supported = (chain: string): void => {
     if (!o.signer.chains.includes(chain)) throw new ByowError("unsupported_chain", `${chain} is not supported by this wallet.`, { supported: o.signer.chains });
@@ -159,8 +170,16 @@ export function bitcoinHandlers(o: BitcoinWalletOptions): HandlerSet {
   };
   const schnorr = async (a: Account, hash: Uint8Array, what: BitcoinSigning): Promise<Uint8Array> => {
     const signature = await o.signer.sign(hash, "schnorr", what);
-    if (signature.length !== 64 || !("pubkey" in a.lock) || !schnorrValid(signature, hash, a.lock.pubkey)) throw new Error("the signer signed something else, or with another key");
+    if (signature.length !== 64 || a.lock.type !== "tr" || !schnorrValid(signature, hash, a.lock.pubkey)) throw new Error("the signer signed something else, or with another key");
     return signature;
+  };
+  /**
+   * A Bitcoin signature does not say which network it is for. With one key on both, a request for test money could name real coins, and
+   * would read like play money on the screen.
+   */
+  const assertKeyOfItsOwn = async (chain: string, a: Account): Promise<void> => {
+    if (chain === BITCOIN || !o.signer.chains.includes(BITCOIN)) return;
+    if (sameBytes((await account(BITCOIN)).key.subarray(1), a.key.subarray(1))) unsupported("This wallet has one key for bitcoin and for this test network, so it signs no transactions here: they would be good on the real one.");
   };
   /** For segwit inside P2SH, the script the address hides. */
   const redeem = (a: Account): Uint8Array => Uint8Array.of(0, 20, ...hash160(a.key));
@@ -204,6 +223,14 @@ export function bitcoinHandlers(o: BitcoinWalletOptions): HandlerSet {
     return signed;
   };
 
+  /** A signature over the whole transaction ends all changes to it, and the one who signs has to say so (BIP-370). */
+  const settled = (tx: Transaction): string => {
+    const maps = psbtMaps(tx.toPSBT())!;
+    const flags = maps[0]!.get(MODIFIABLE);
+    if (flags !== undefined) maps[0]!.set(MODIFIABLE, toHex(Uint8Array.of(fromHex(flags)![0]! & ~3)));
+    return toBase64(psbtBytes(maps));
+  };
+
   /** The transaction as it is submitted, once every input is signed. null while somebody else's signature is missing. */
   const finished = (tx: Transaction): { tx: string; txid: string } | null => {
     try {
@@ -227,7 +254,7 @@ export function bitcoinHandlers(o: BitcoinWalletOptions): HandlerSet {
     supported(p.chain);
     if (p.challenge !== undefined && ctx.origin === null) throw new ByowError("bad_params", "A sign-in proof needs an origin to be bound to, and this request has none.");
     const a = await account(p.chain);
-    if (!(await o.review.connect({ ...who(ctx), chain: p.chain, address: a.address, ...(p.challenge === undefined ? {} : { challenge: p.challenge }) }))) throw declined();
+    if (!(await o.review.connect({ ...who(ctx), chain: p.chain, network: BITCOIN_CHAINS[p.chain]!.name, address: a.address, ...(p.challenge === undefined ? {} : { challenge: p.challenge }) }))) throw declined();
     assertWanted(ctx, now);
     const base = { address: a.address, publicKey: toHex(a.key) };
     if (p.challenge === undefined) return base;
@@ -241,7 +268,7 @@ export function bitcoinHandlers(o: BitcoinWalletOptions): HandlerSet {
     supported(p.chain);
     assertOwnSignIn(p.message, ctx.origin);
     const a = await account(p.chain);
-    if (!(await o.review.sign({ what: "message", ...who(ctx), chain: p.chain, address: a.address, ...(p.account ? { askedAccount: p.account } : {}), rows: messageRows(new TextEncoder().encode(p.message)) }))) throw declined();
+    if (!(await o.review.sign({ what: "message", ...who(ctx), chain: p.chain, network: BITCOIN_CHAINS[p.chain]!.name, address: a.address, ...(p.account ? { askedAccount: p.account } : {}), rows: messageRows(new TextEncoder().encode(p.message)) }))) throw declined();
     assertWanted(ctx, now);
     assertAccount(p.account, a);
     return { address: a.address, signature: await signText(a, p.chain, p.message) };
@@ -255,6 +282,9 @@ export function bitcoinHandlers(o: BitcoinWalletOptions): HandlerSet {
     for (let i = 0; i < tx.inputsLength; i++) {
       const coin = spent(tx, i);
       if (!coin) throw new ByowError("bad_params", `input ${i} does not say which coin it spends: every input needs witnessUtxo or nonWitnessUtxo`);
+      // A signed message IS a signed transaction, one that spends a coin worth nothing (BIP-322). Signing such a PSBT would sign any message at
+      // all, a sign-in to another site included.
+      if (coin.amount === 0n) throw new ByowError("bad_params", `input ${i} spends a coin worth nothing, which is how a message is signed. Use ${BITCOIN_SIGN_MESSAGE}`);
       left += coin.amount;
       // Anything but "this covers the whole transaction" lets it be changed after signing. Asked of every input alike: to ask it
       // only of this wallet's own would tell the site which those are.
@@ -265,11 +295,13 @@ export function bitcoinHandlers(o: BitcoinWalletOptions): HandlerSet {
     if (left < 0n) throw new ByowError("bad_params", "the transaction pays out more than it takes in");
     if (left > maxFee) unsupported("The fee is above what this wallet will sign.");
     const a = await account(p.chain);
+    await assertKeyOfItsOwn(p.chain, a);
     const willSubmit = p.submit && !!o.network?.submit;
     const approved = await o.review.sign({
       what: "transaction",
       ...who(ctx),
       chain: p.chain,
+      network: BITCOIN_CHAINS[p.chain]!.name,
       address: a.address,
       ...(p.account ? { askedAccount: p.account } : {}),
       rows: describePsbt(tx, p.chain, a),
@@ -281,57 +313,82 @@ export function bitcoinHandlers(o: BitcoinWalletOptions): HandlerSet {
     assertAccount(p.account, a);
     if ((await signInputs(tx, a, p.chain)) === 0) throw new ByowError("wrong_account", "None of the coins in this transaction is this wallet's.");
     const done = finished(tx);
-    const psbt = toBase64(tx.toPSBT());
+    const psbt = settled(tx);
     if (!done) return { psbt, submitted: false };
     return { psbt, ...done, submitted: willSubmit ? await submit(p.chain, done.tx) : false };
   };
 
-  /** The payment as a transaction: the recipients exactly, this account's coins, and the change back to it. */
-  const compose = async (chain: string, recipients: Recipient[], a: Account): Promise<{ tx: Transaction; fee: bigint }> => {
-    let coins: Coin[];
-    let rate: number;
-    try {
-      [coins, rate] = await Promise.all([o.network!.coins(chain, a.address), o.network!.feeRate(chain)]);
-    } catch {
-      throw unprepared();
-    }
-    if (!Number.isFinite(rate) || rate < 0 || rate > 10_000 || !Array.isArray(coins)) throw unprepared();
+  /** What a transaction that made one of our coins says it is worth, when it really is that transaction. */
+  const worth = async (chain: string, a: Account, txid: string, vout: number): Promise<bigint> => {
+    const made = Transaction.fromRaw(fromHex(await o.network!.transaction(chain, txid)) ?? new Uint8Array(), { allowUnknownInputs: true, allowUnknownOutputs: true, allowUnknownVersion: true, disableScriptCheck: true });
+    const output = vout < made.outputsLength ? made.getOutput(vout) : undefined;
+    if (made.id !== txid || !output?.script || !sameBytes(output.script, a.script)) throw new Error("the network described a coin wrongly");
+    return output.amount!;
+  };
+
+  /** The payment as a transaction: the recipients exactly, this account's coins, and the change back to it. null: not enough money. */
+  const compose = async (chain: string, recipients: Recipient[], a: Account): Promise<{ tx: Transaction; fee: bigint } | null> => {
+    const [coins, rate] = await Promise.all([o.network!.coins(chain, a.address), o.network!.feeRate(chain)]);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 10_000 || !Array.isArray(coins)) throw new Error("the network answered with nonsense");
     const extra = a.lock.type === "tr" ? { tapInternalKey: a.key.subarray(1) } : a.lock.type === "sh" ? { redeemScript: redeem(a) } : {};
     const inputs = coins
       .filter((c) => /^[0-9a-f]{64}$/.test(c.txid) && Number.isInteger(c.vout) && c.vout >= 0 && typeof c.value === "bigint" && c.value > 0n)
       .map((c) => ({ txid: c.txid, index: c.vout, witnessUtxo: { script: a.script, amount: c.value }, ...extra }));
-    let picked: ReturnType<typeof selectUTXO>;
-    try {
-      picked = selectUTXO(inputs, recipients.map((r) => ({ address: r.address, amount: BigInt(r.amount) })), "default", { changeAddress: a.address, feePerByte: BigInt(Math.max(1, Math.ceil(rate))), bip69: true, createTx: true, network: BITCOIN_CHAINS[chain]!.network, dust: DUST });
-    } catch {
-      throw unprepared();
+    const total = recipients.reduce((n, r) => n + BigInt(r.amount), 0n);
+    if (inputs.reduce((n, c) => n + c.witnessUtxo.amount, 0n) <= total) return null;
+    const picked = selectUTXO(inputs, recipients.map((r) => ({ address: r.address, amount: BigInt(r.amount) })), "default", { changeAddress: a.address, feePerByte: BigInt(Math.max(1, Math.ceil(rate))), bip69: true, createTx: true, network: BITCOIN_CHAINS[chain]!.network });
+    if (!picked?.tx) return null;
+    const { tx } = picked;
+    // See BitcoinNetwork.transaction. A taproot signature covers every coin, and a single coin has no other to lie about.
+    if (a.lock.type !== "tr" && tx.inputsLength > 1) {
+      for (let i = 0; i < tx.inputsLength; i++) {
+        const input = tx.getInput(i);
+        if ((await worth(chain, a, toHex(input.txid!), input.index!)) !== input.witnessUtxo!.amount) throw new Error("the network described a coin wrongly");
+      }
     }
-    if (!picked?.tx) throw unprepared(); // not enough money. Saying so would tell the site what this account holds.
-    return { tx: picked.tx, fee: picked.tx.fee };
+    return { tx, fee: tx.fee };
   };
 
   const send: Handler = async (params, ctx): Promise<BitcoinSendResult> => {
     const p = validateSendParams(params);
     supported(p.chain);
     if (!o.network) return unsupported("This wallet signs transactions and does not make them.");
-    if (p.recipients.some((r) => BigInt(r.amount) < DUST)) unsupported(`An amount under ${DUST} satoshis is one the network does not pass on.`);
+    for (const r of p.recipients) {
+      const least = dustLimit(parseAddress(r.address, p.chain)!);
+      if (BigInt(r.amount) < least) unsupported(`An amount under ${least} satoshis to ${r.address} is one the network does not pass on.`);
+    }
     const a = await account(p.chain);
-    const { tx, fee } = await compose(p.chain, p.recipients, a);
-    if (fee > maxFee) unsupported("The fee is above what this wallet will sign.");
-    const rows: Row[] = [{ label: "Action", value: "Send a payment" }];
+    await assertKeyOfItsOwn(p.chain, a);
+
+    // Whatever goes wrong from here on depends on what this account holds, so the user hears it first (see problemRow).
+    let made: { tx: Transaction; fee: bigint } | null = null;
+    let problem = "There is not enough bitcoin at this address to pay this.";
+    let cause: unknown = new Error("not enough bitcoin at this address");
+    try {
+      made = await compose(p.chain, p.recipients, a);
+    } catch (e) {
+      cause = e;
+      problem = "The network did not answer, or answered with something that cannot be right.";
+    }
+    const tooDear = made !== null && made.fee > maxFee;
+    if (tooDear) problem = "The fee is above what this wallet pays.";
+    const rows: Row[] = [...(made && !tooDear ? [] : [problemRow(problem)]), { label: "Action", value: "Send a payment" }];
     for (const r of p.recipients) rows.push({ label: "To", value: r.address }, { label: "Amount", value: formatSats(BigInt(r.amount), p.chain) });
     rows.push({ label: "Network", value: BITCOIN_CHAINS[p.chain]!.name });
-    const approved = await o.review.sign({ what: "transaction", ...who(ctx), chain: p.chain, address: a.address, ...(p.account ? { askedAccount: p.account } : {}), rows, fee: formatSats(fee, p.chain), submit: !!o.network.submit });
+    const approved = await o.review.sign({ what: "transaction", ...who(ctx), chain: p.chain, network: BITCOIN_CHAINS[p.chain]!.name, address: a.address, ...(p.account ? { askedAccount: p.account } : {}), rows, ...(made ? { fee: formatSats(made.fee, p.chain) } : {}), submit: !!o.network.submit });
     if (!approved) throw declined();
     assertWanted(ctx, now);
     assertAccount(p.account, a);
+    if (!made) throw unprepared(cause);
+    if (tooDear) unsupported("The fee is above what this wallet will sign.");
+    const { tx } = made;
 
     // Everything that leaves goes to somebody the user saw, or back to the user.
     const allowed = [...p.recipients.map((r) => parseAddress(r.address, p.chain)!.script), a.script];
-    for (let i = 0; i < tx.outputsLength; i++) if (!allowed.some((s) => sameBytes(s, tx.getOutput(i).script ?? new Uint8Array()))) throw unprepared();
-    if (tx.outputsLength > p.recipients.length + 1 || (await signInputs(tx, a, p.chain)) !== tx.inputsLength) throw unprepared();
+    for (let i = 0; i < tx.outputsLength; i++) if (!allowed.some((s) => sameBytes(s, tx.getOutput(i).script ?? new Uint8Array()))) throw new Error("the payment has an output nobody asked for");
+    if (tx.outputsLength > p.recipients.length + 1 || (await signInputs(tx, a, p.chain)) !== tx.inputsLength) throw new Error("the payment has an output or a coin too many");
     const done = finished(tx);
-    if (!done || !checkSignedTransfer(p.recipients, done.tx, { chain: p.chain }).ok) throw unprepared();
+    if (!done || !checkSignedTransfer(p.recipients, done.tx, { chain: p.chain }).ok) throw new Error("the finished payment is not the one that was asked for");
     return { txid: done.txid, tx: done.tx, submitted: o.network.submit ? await submit(p.chain, done.tx) : false };
   };
 

@@ -3,10 +3,10 @@
 // key's right away, and only the ledger knows: `account` is how a site that cares finds out.
 
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { sha256 } from "@noble/hashes/sha2.js";
+import { sha256, sha512 } from "@noble/hashes/sha2.js";
 import { fromBase64 } from "../base64.js";
 import { ByowError, type Profile } from "../protocol.js";
-import { checkSignInText, expectedOrigin } from "../signin.js";
+import { NOT_OWN_KEY, checkSignInText, expectedOrigin } from "../signin.js";
 import {
   STELLAR_ACCOUNT_NAME,
   STELLAR_CHAINS,
@@ -22,8 +22,11 @@ import {
   validateMessageParams,
   validateSignParams,
 } from "./profile.js";
-import { accountKey, isAccount } from "./strkey.js";
+import { horizon } from "./horizon.js";
+import { accountKey, isAccount, plainAccount } from "./strkey.js";
 import { addedSignatures, readTransaction, splitEnvelope, transactionHash, type Envelope, type Signature, type Transaction } from "./xdr.js";
+
+export { horizon, type Horizon } from "./horizon.js";
 
 const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s);
 const toHex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
@@ -40,11 +43,18 @@ export function verifySignature(address: string, hash: Uint8Array, signature: st
   const sig = typeof signature === "string" ? fromBase64(signature) : signature;
   if (!key || sig?.length !== 64) return false;
   try {
-    return ed25519.verify(sig, hash, key, { zip215: false });
+    if (!ed25519.verify(sig, hash, key, { zip215: false })) return false;
+    // Two equations are both called ed25519, and the network uses the stricter: R has to be exactly sB - kA. The key's owner can make a
+    // signature that passes only the other, and a payment signed with it would never go through.
+    const { BASE, Fn, fromBytes } = { BASE: ed25519.Point.BASE, Fn: ed25519.Point.Fn, fromBytes: (b: Uint8Array) => ed25519.Point.fromBytes(b) };
+    const k = leNumber(sha512(Uint8Array.of(...sig.subarray(0, 32), ...key, ...hash))) % Fn.ORDER;
+    const r = BASE.multiplyUnsafe(leNumber(sig.subarray(32))).subtract(fromBytes(key).multiplyUnsafe(k));
+    return r.toBytes().every((x, i) => x === sig[i]);
   } catch {
     return false;
   }
 }
+const leNumber = (b: Uint8Array): bigint => b.reduceRight((n, x) => (n << 8n) | BigInt(x), 0n);
 
 // ---------------------------------------------------------------------------------------------
 // Who may sign for an account
@@ -108,7 +118,7 @@ export function verifySignIn(proof: unknown, want: SignInExpectation): SignInChe
   });
   if (!text.ok) return no(text.reason);
   const signer = p.signer ?? address;
-  if (signer !== address && want.allowOtherKeys !== true) return no("signed by a key that is not this account's own (if it is one of its signers, the ledger has to say so: set allowOtherKeys and check keyMayActForAccount)");
+  if (signer !== address && want.allowOtherKeys !== true) return no(NOT_OWN_KEY);
   return verifySignature(String(signer), hashMessage(p.message), p.signature) ? { ok: true, address, signer: String(signer), iat: text.iat } : no("signature does not verify");
 }
 
@@ -175,10 +185,10 @@ export function checkSignedPayment(signedXdr: string, want: PaymentExpectation):
   } catch (e) {
     return no((e as Error).message);
   }
-  if (tx.source !== want.account || tx.feeSource !== undefined) return no("not from the account that signed in");
+  if (plainAccount(tx.source) !== want.account || tx.feeSource !== undefined) return no("not from the account that signed in");
   const [op, ...more] = tx.operations;
   if (op?.type !== "payment" || more.length) return no("not a single payment");
-  if (op.source !== undefined && op.source !== want.account) return no("not from the account that signed in");
+  if (op.source !== undefined && plainAccount(op.source) !== want.account) return no("not from the account that signed in");
   if (op.destination !== want.destination) return no("wrong destination");
   const asset = want.asset ?? "native";
   if (asset === "native" ? op.asset !== "native" : op.asset === "native" || op.asset.code !== asset.code || op.asset.issuer !== asset.issuer) return no("wrong asset");
@@ -193,6 +203,31 @@ export function checkSignedPayment(signedXdr: string, want: PaymentExpectation):
   const hash = transactionHash(envelope.signed, passphraseOf(want.chain));
   if (envelope.signatures.length === 0 || by(want.account, hash, envelope.signatures).length !== envelope.signatures.length) return no("not signed by the account that signed in, for this network");
   return { ok: true, hash: toHex(hash), maxTime: Number(tx.maxTime) };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Payments, on the ledger
+
+export type PaymentCheck =
+  | { ok: true; hash: string; ledger: number }
+  | { ok: false; reason: string; /** True when the answer may still change: ask again in a few seconds. */ pending: boolean };
+
+/**
+ * Has this transaction paid this invoice? The ledger is the only thing believed: the hash is just where to look. `horizon` is a Horizon
+ * server; by default the Stellar Development Foundation's. Throws when it cannot be asked. Pass `maxTime` from checkSignedPayment, and
+ * a payment that ran out of time is reported as one that will never come.
+ */
+export async function checkPayment(hash: string, want: Omit<PaymentExpectation, "now"> & { horizon?: string; maxTime?: number }): Promise<PaymentCheck> {
+  const no = (reason: string, pending = false): PaymentCheck => ({ ok: false, reason, pending });
+  if (!/^[0-9a-fA-F]{64}$/.test(hash)) return no("not a transaction hash");
+  const late = want.maxTime !== undefined && Date.now() / 1000 > want.maxTime + 60; // looked at first, and with time for the last ledger to close
+  const tx = await horizon(want.horizon).transaction(hash.toLowerCase(), want.chain);
+  if (!tx) return late ? no("its time limit has passed, and it was never paid") : no("the ledger does not have it yet", true);
+  if (tx.successful !== true) return no("the transaction failed");
+  const check = checkSignedPayment(tx.envelope_xdr, { ...want, now: 0 }); // it is in the ledger: its time limit no longer matters
+  if (!check.ok) return no(check.reason);
+  if (check.hash !== hash.toLowerCase()) throw new Error("the server answered about another transaction");
+  return { ok: true, hash: check.hash, ledger: tx.ledger };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -219,7 +254,7 @@ export function stellarVerified(opts: StellarVerifiedOptions = {}): Profile {
   const mayAct = async (address: string, signer: string, chain: string): Promise<void> => {
     if (opts.account) {
       if (!keyMayActForAccount(address, signer, await opts.account(address, chain))) fail("the ledger does not let this key act for this account");
-    } else if (signer !== address) fail("signed by a key that is not this account's own, and there is no ledger to ask: pass { account }");
+    } else if (signer !== address) fail(`${NOT_OWN_KEY}: pass { account }`);
   };
   return {
     ...stellar,
@@ -231,7 +266,7 @@ export function stellarVerified(opts: StellarVerifiedOptions = {}): Profile {
         // A proof nobody asked for is bound to no nonce of ours: drop it rather than hand on something unverified.
         if (params.challenge === undefined || r.proof === undefined) return { address: r.address };
         const check = verifySignIn(r.proof, { origin: expectedOrigin(opts.origin), chain, challenge: String(params.challenge), ...(opts.maxAgeSeconds === undefined ? {} : { maxAgeSeconds: opts.maxAgeSeconds }), ...(opts.account ? { allowOtherKeys: true } : {}) });
-        if (!check.ok) return fail(check.reason);
+        if (!check.ok) return fail(check.reason === NOT_OWN_KEY ? `${NOT_OWN_KEY}: pass { account }` : check.reason);
         if (check.address !== r.address) return fail("the proof is for a different account than the one returned");
         await mayAct(check.address, check.signer, chain);
         return r;

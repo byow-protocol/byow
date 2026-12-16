@@ -20,6 +20,8 @@ export interface Asking {
 
 export interface ConnectView extends Asking {
   chain: string;
+  /** The chain's name, for people: "XRPL EVM Testnet". Show it: real money and test money look alike without it. */
+  network: string;
   address: string;
   /** Present when the site also wants proof that this wallet controls the address. */
   challenge?: string;
@@ -28,6 +30,8 @@ export interface ConnectView extends Asking {
 export interface SignView extends Asking {
   what: "transaction" | "message" | "typed data";
   chain: string;
+  /** The chain's name, for people. A transaction's rows say it too. */
+  network: string;
   address: string;
   /**
    * The account the site wants signed for. If it differs from `address` the request will be refused (`wrong_account`) after
@@ -48,6 +52,16 @@ export interface Review {
   /** Show every row. Resolve true on approve. */
   sign(v: SignView): Promise<boolean>;
 }
+
+/** A transaction's rows always say which network it is for, whoever wrote them. */
+export const withNetwork = (rows: readonly Row[], network: string): Row[] => (rows.some((r) => r.label === "Network") ? [...rows] : [...rows, { label: "Network", value: network }]);
+
+/**
+ * For a transaction the wallet cannot make: too little money, say, or a node that does not answer. It goes above the other rows, and the
+ * site hears of it only after the user has acted. An answer at once would let any page find out what this account can pay, one
+ * silent question at a time.
+ */
+export const problemRow = (why: string): Row => ({ label: "Problem", value: why, warn: "Nothing will be signed." });
 
 /**
  * A message as rows. Text is shown as it is; text with characters that cannot be seen, or that reorder what can, is shown

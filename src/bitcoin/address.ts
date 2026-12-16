@@ -22,8 +22,8 @@ export const BITCOIN_CHAINS: Readonly<Record<string, BitcoinChain>> = {
   "bip122:0f9188f13cb7b2c71f2a335e3a4fc328": { name: "Bitcoin Regtest", coin: "rBTC", network: { ...TEST_NETWORK, bech32: "bcrt" } },
 };
 
-/** What a payment to this address has to satisfy. */
-export type Lock = { type: "wpkh"; hash: Uint8Array } | { type: "pkh"; hash: Uint8Array } | { type: "sh"; hash: Uint8Array } | { type: "tr"; pubkey: Uint8Array } | { type: "wsh"; hash: Uint8Array } | { type: string };
+/** What a payment to an address has to satisfy: a key (its hash, or the taproot key itself), or a script (its hash). */
+export type Lock = { type: "wpkh" | "pkh" | "sh" | "wsh"; hash: Uint8Array } | { type: "tr"; pubkey: Uint8Array };
 
 export interface ParsedAddress {
   /** The address in its one canonical spelling. */
@@ -48,10 +48,26 @@ export function parseAddress(v: unknown, chain: string): ParsedAddress | null {
   }
 }
 
+const LOCKS = ["wpkh", "pkh", "sh", "wsh", "tr"];
+
+/**
+ * What a script takes to spend, or null when it is none of the kinds that have an address, byte for byte. A script can be written so that it reads
+ * like a payment to somebody's key and is one that anybody can take, so it has to come back exactly as it was.
+ */
+export function scriptLock(script: Uint8Array): Lock | null {
+  try {
+    const lock = OutScript.decode(script);
+    return LOCKS.includes(lock.type) && sameBytes(OutScript.encode(lock), script) ? (lock as Lock) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The address a script pays, or null when no address describes it. */
 export function scriptAddress(script: Uint8Array, chain: string): string | null {
+  const lock = scriptLock(script);
   try {
-    return Address(BITCOIN_CHAINS[chain]!.network).encode(OutScript.decode(script) as never);
+    return lock && Address(BITCOIN_CHAINS[chain]!.network).encode(lock as never);
   } catch {
     return null;
   }

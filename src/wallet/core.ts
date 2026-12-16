@@ -72,7 +72,15 @@ export interface WalletCoreOptions {
   transactions?: Record<string, "*" | string[]>;
   /** Wallet-side policy: return false to refuse a site outright. Default: any site may ask (the user still approves). */
   allowSite?: (origin: string | null) => boolean;
+  /**
+   * Something went wrong in this wallet: a signer or a network that threw, or a bug. The site is told `internal` and nothing else, so this
+   * is the only place the reason is ever heard. Default: this wallet's own console.
+   */
+  onError?: (error: unknown, method: string) => void;
 }
+
+/** A failure of this wallet's own, with the reason kept for `onError`. */
+export const failure = (message: string, cause: unknown): ByowError => Object.assign(new ByowError("internal", message), { cause });
 
 /** What a carrier tells the core about one incoming message. */
 export interface Asker {
@@ -171,6 +179,13 @@ export function createWalletCore(options: WalletCoreOptions): WalletCore {
         return { response: rpcResult(req.id, result), spent: true, method: req.method };
       } catch (e) {
         const err = toWireError(e);
+        if (err.code === "internal") {
+          try {
+            (options.onError ?? ((error, method) => console.error(`BYOW: ${method} failed in this wallet.`, error)))((e as { cause?: unknown } | undefined)?.cause ?? e, req.method);
+          } catch {
+            /* nor may a report of a failure be one */
+          }
+        }
         return { response: rpcError(req.id, err), spent: !RETRYABLE.includes(err.code), code: err.code, method: req.method };
       } finally {
         uiBusy = false;

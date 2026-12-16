@@ -1,6 +1,6 @@
 // The window carrier, site side, against the real wallet server and against wallets that misbehave. In-process, with the
 // origins a browser would stamp (test/support/popup.ts). Isolation, blocked popups and COOP need a browser: test/e2e.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ByowWallet, isPlainObject, readyMessage, rpcResult, type Profile } from "../src/index.js";
 import { ByowError } from "../src/protocol.js";
 import { createWalletServer, type Handler } from "../src/wallet/index.js";
@@ -67,6 +67,28 @@ describe("the window carrier, in-process", () => {
     const t0 = Date.now();
     await expect(site({ handshakeTimeoutMs: 20_000 }).request("test_echo", { chain: "test:1" })).rejects.toMatchObject({ code: "timeout" });
     expect(Date.now() - t0).toBeLessThan(3000);
+  });
+
+  it("says which address it waited at, and what a wallet named only by its domain has to have there", async () => {
+    browser = fakeBrowser(() => {}); // a page that never speaks
+    const at = (url: string) => new ByowWallet(url, { profiles: [profile], isolateOpener: false, handshakeTimeoutMs: 20 }).request("test_echo", { chain: "test:1" });
+    await expect(at("https://wallet.example/app")).rejects.toMatchObject({ code: "timeout", message: expect.stringMatching(/https:\/\/wallet\.example\/app never said ready.*not a BYOW wallet/) });
+    await expect(at("wallet.example")).rejects.toMatchObject({ code: "timeout", message: expect.stringMatching(/nothing answers at \/\.well-known\/byow/) });
+  });
+
+  it("the site can put the wallet's window away when it is done with it, and not while it is being asked something", async () => {
+    let answer: () => void = () => {};
+    browser = fakeBrowser(page((req, reply) => void (answer = () => reply(rpcResult(req.id, { text: "done" })))));
+    const wallet = site();
+    wallet.close(); // nothing is open yet
+    const asked = wallet.request("test_echo", { chain: "test:1" });
+    await vi.waitFor(() => expect(browser!.popups[0]!.received.some((m) => m.data.method === "test_echo")).toBe(true));
+    wallet.close();
+    expect(browser.popups[0]!.closed).toBe(false);
+    answer();
+    await asked;
+    wallet.close();
+    expect(browser.popups[0]!.closed).toBe(true);
   });
 
   it("a window closed while the user is deciding is the user's no", async () => {

@@ -8,6 +8,7 @@ KEY=0x<a throwaway key> node experiments/chains/run.mjs fund-xrpl-evm     # test
 KEY=0x<the same key> node experiments/chains/run.mjs evm                  # or: evm eip155:<id> <rpc>
 node experiments/chains/run.mjs smart-accounts
 node experiments/chains/run.mjs stellar
+node experiments/chains/run.mjs xrpl
 BITCOIND=<path to bitcoind> node experiments/chains/run.mjs bitcoin
 ```
 
@@ -35,6 +36,16 @@ refused, the owner's without the creation code is refused, and with no `rpc` the
 testnet (`1449000`), Flare (`14`), Coston2 (`114`), Songbird (`19`), Coston (`16`), Ethereum (`1`), Base (`8453`), Sepolia
 (`11155111`).
 
+## XRP Ledger testnet
+
+| What | Result |
+|---|---|
+| Sign in, with the account's keys read from the ledger (`ledger().accountRoot`) | verified |
+| `checkPayment` before the payment is sent | not yet (`pending`) |
+| Pay 2.5 XRP with destination tag 4242, submitted by the site (`ledger().submit`) | `57ACA3E00A08591902679B2AA02C94CE577F46005BC7EC694A16B7E573C48023`, validated in ledger 544821 |
+| `checkPayment` afterwards, for the invoice and for tag 4243 | paid, and no |
+| `checkPayment` of a hash nobody has sent, after its last ledger | never (`pending: false`) |
+
 ## Stellar testnet
 
 | What | Result |
@@ -42,6 +53,7 @@ testnet (`1449000`), Flare (`14`), Coston2 (`114`), Songbird (`19`), Coston (`16
 | Sign in, with the account's signers read from the ledger | verified |
 | Pay 12.5 XLM with the memo "invoice 42" | `cc0b0863f3920fda64ccda9b462f9e67f90d3a3f7dd599587a8250f6a756df3a`, ledger 6284555, 100 stroops. The shop went from 10000 to 10012.5 |
 | Submit the same envelope again | accepted, and the shop still has 10012.5 |
+| `checkPayment` for the invoice, for another amount, and for a hash nobody has sent | paid, no, and not yet |
 | Look up an account nobody has funded | `null`, not an error |
 
 ## Bitcoin Core 32.1, regtest
@@ -54,5 +66,15 @@ testnet (`1449000`), Flare (`14`), Coston2 (`114`), Songbird (`19`), Coston (`16
 
 Core's `signmessage` does not do BIP-322, so signed messages are checked against the standard's official vectors instead
 (`test/bitcoin.test.ts`).
+
+## What `byow-check` asks a person to approve
+
+Signed by funded accounts and submitted for real, to be sure that it can do nothing (SPEC 15):
+
+| Request | The network's answer |
+|---|---|
+| XRP from an account to itself (XRP Ledger testnet) | `temREDUNDANT`; balance and sequence number unchanged |
+| A transaction with one unit of gas (XRPL EVM testnet) | refused: "intrinsic gas too low: gas 1, minimum needed 21000" |
+| A payment with sequence number 2 (Stellar testnet) | `tx_bad_seq` |
 
 Not measured: mainnets beyond read-only calls, a real hardware wallet, and Bitcoin's public test networks.

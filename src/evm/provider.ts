@@ -13,7 +13,7 @@ import { RpcError, rpcFor, sendRaw, type Rpc } from "./rpc.js";
 
 export interface Eip1193Request {
   readonly method: string;
-  readonly params?: readonly unknown[] | object;
+  readonly params?: unknown;
 }
 type Listener = (...args: any[]) => void;
 export interface Eip1193Provider {

@@ -1,4 +1,4 @@
-// node experiments/chains/run.mjs <script> [args]: evm, smart-accounts, fund-xrpl-evm, stellar, bitcoin. What each one did is in RESULTS.md.
+// node experiments/chains/run.mjs <script> [args]: evm, smart-accounts, fund-xrpl-evm, stellar, bitcoin, xrpl. What each one did is in RESULTS.md.
 // Test networks and throwaway keys only.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -10,7 +10,7 @@ import { build } from "esbuild";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [name, ...args] = process.argv.slice(2);
 if (!name || !fs.existsSync(path.join(here, `${name}.ts`))) {
-  console.error("which one? evm, smart-accounts, fund-xrpl-evm, stellar or bitcoin");
+  console.error("which one? evm, smart-accounts, fund-xrpl-evm, stellar, bitcoin or xrpl");
   process.exit(2);
 }
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "byow-chains-"));

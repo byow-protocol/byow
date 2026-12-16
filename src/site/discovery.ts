@@ -17,7 +17,7 @@ export function parseWalletUrl(input: string, opts: { allowInsecureLocalhost?: b
   try {
     u = new URL(input.trim());
   } catch {
-    throw new ByowError("invalid_wallet_url", "That is not a URL.");
+    throw new ByowError("invalid_wallet_url", `"${safeText(input, 60)}" is not a wallet's address. One looks like wallet.example, or https://wallet.example/app.`);
   }
   const local = LOCAL_HOSTS.has(u.hostname);
   const okScheme = u.protocol === "https:" || (u.protocol === "http:" && local && (opts.allowInsecureLocalhost ?? true));
@@ -26,24 +26,22 @@ export function parseWalletUrl(input: string, opts: { allowInsecureLocalhost?: b
   return u;
 }
 
-// A bare host, with an optional port: what a person types when they mean "my wallet lives at this domain".
-// Anything with a scheme, a path, a query, credentials or a space is not bare. Non-ASCII letters are allowed here
-// and come out of URL parsing as punycode, so a look-alike domain looks different once it is shown back.
-const BARE_HOST_RE = /^(?:\[[0-9a-fA-F:]+\]|[^\s/?#@\\:[\]]+)(?::\d{1,5})?$/u;
+// A host, with an optional port, and then nothing or the rest of an address: what a person types who leaves the https:// off. Anything with a
+// scheme, credentials or a space is not that. Non-ASCII letters are allowed here and come out of URL parsing as punycode, so a look-alike
+// domain looks different once it is shown back.
+const HOST_RE = /^((?:\[[0-9a-fA-F:]+\]|[^\s/?#@\\:[\]]+)(?::\d{1,5})?)(?:([/?#])[^\s@\\]*)?$/u;
 
 /**
- * Turn what a user typed into the URL to open. A full URL is used exactly as given, query string and all: a
- * wallet on a shared host cannot serve its origin's root, so the exact URL always has to work. A bare domain
- * ("wallet.example") means that domain's front door, https://wallet.example/.well-known/byow.
+ * Turn what a user typed into the URL to open. An address with a path is used exactly as given, query string and all: a wallet on a shared
+ * host cannot serve its origin's root, so the exact one always has to work. A bare domain ("wallet.example") means that domain's front
+ * door, https://wallet.example/.well-known/byow.
  */
 export function resolveWallet(input: string, opts: { allowInsecureLocalhost?: boolean } = {}): URL {
   const text = input.trim();
-  if (!text.includes("://") && BARE_HOST_RE.test(text)) {
-    const host = text.replace(/:\d{1,5}$/, "");
-    const scheme = LOCAL_HOSTS.has(host) ? "http" : "https";
-    return parseWalletUrl(`${scheme}://${text}${FRONT_DOOR_PATH}`, opts);
-  }
-  return parseWalletUrl(text, opts);
+  const m = text.includes("://") ? null : HOST_RE.exec(text);
+  if (!m) return parseWalletUrl(text, opts);
+  const scheme = LOCAL_HOSTS.has(m[1]!.replace(/:\d{1,5}$/, "")) ? "http" : "https";
+  return parseWalletUrl(`${scheme}://${text}${m[2] ? "" : FRONT_DOOR_PATH}`, opts);
 }
 
 /**

@@ -5,7 +5,7 @@
 export { ByowError } from "../protocol.js";
 export { assertWanted, createWalletCore, type Asker, type CarrierKind, type Handler, type HandlerContext, type OriginProof, type Outcome, type WalletCore, type WalletCoreOptions, type WalletInfoInput } from "./core.js";
 export { combine, type HandlerSet } from "./combine.js";
-export { messageRows, type Asking, type ConnectView, type Review, type Row, type SignView } from "./review.js";
+export { messageRows, problemRow, withNetwork, type Asking, type ConnectView, type Review, type Row, type SignView } from "./review.js";
 export { createWalletServer, type ServerStatus, type WalletServer, type WalletServerOptions } from "./window.js";
 export { announceWallet, type AnnounceOptions, type Announcement } from "./page.js";
 export { answerLink, answerLinkInPage, type AnswerLinkOptions, type LinkAnswer } from "./link.js";

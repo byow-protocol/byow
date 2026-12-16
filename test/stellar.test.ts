@@ -1,5 +1,7 @@
 // Stellar, judged by Stellar's own SDK: test/fixtures/stellar.json holds transactions it built, hashed and signed
 // (make-stellar.mjs), and the SEP-53 and SEP-23 vectors are the standards' own.
+import { createHash } from "node:crypto";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { describe, expect, it, vi } from "vitest";
 import { fromBase64, toBase64 } from "../src/base64.js";
 import { ByowWallet, newChallenge, verifyAccount } from "../src/index.js";
@@ -10,7 +12,7 @@ import { encodeSeed, seedSigner } from "../src/stellar/signer.js";
 import { VERSION, accountKey, decodeKey, encodeKey, isAccount, isDestination } from "../src/stellar/strkey.js";
 import { checkSignedPayment, checkSignedTx, hashMessage, keyMayActForAccount, stellarVerified, verifySignIn, verifySignature, type LedgerAccount, type PaymentExpectation } from "../src/stellar/verify.js";
 import { describeTx, formatAmount, stellarHandlers, type StellarSigner, type StellarWalletOptions } from "../src/stellar/wallet.js";
-import { Unreadable, readTransaction, signaturesFrom, splitEnvelope, transactionHash, withSignatures } from "../src/stellar/xdr.js";
+import { Unreadable, readTransaction, signaturesFrom, splitEnvelope, transactionHash, withSignatures, writePayment, type PaymentFields } from "../src/stellar/xdr.js";
 import fixtures from "./fixtures/stellar.json" with { type: "json" };
 import { ask, direct } from "./support/evm.js";
 import { random } from "./support/random.js";
@@ -49,7 +51,7 @@ describe("addresses (SEP-23)", () => {
 
   it("a secret key gives the address the SDK gives", async () => {
     for (const k of Object.values(fixtures.keys)) {
-      expect((await seedSigner(k.seed).getAccount()).address).toBe(k.address);
+      expect((await seedSigner(k.seed).getAccount(CHAIN)).address).toBe(k.address);
       expect(encodeSeed(decodeKey(VERSION.seed, k.seed)!)).toBe(k.seed);
     }
     expect(() => seedSigner(me.address)).toThrow(TypeError);
@@ -204,7 +206,7 @@ describe("transactions, against the SDK", () => {
 describe("checkSignedTx", () => {
   const c = xdrOf("payment");
   const before = splitEnvelope(fromBase64(c.xdr)!);
-  const sign = async (seed: string, hash = transactionHash(before.signed, STELLAR_CHAINS[CHAIN]!.passphrase)) => ({ hint: accountKey((await seedSigner(seed).getAccount()).address)!.slice(28), signature: await seedSigner(seed).sign(hash, {} as never) });
+  const sign = async (seed: string, hash = transactionHash(before.signed, STELLAR_CHAINS[CHAIN]!.passphrase)) => ({ hint: accountKey((await seedSigner(seed).getAccount(CHAIN)).address)!.slice(28), signature: await seedSigner(seed).sign(hash, {} as never) });
   const check = (xdr: string, o: object = {}) => checkSignedTx(c.xdr, xdr, { chain: CHAIN, signer: me.address, ...o });
 
   it("refuses another transaction, another network, another signer, and an envelope that came back unsigned", async () => {
@@ -281,8 +283,11 @@ describe("a site and a Stellar wallet that have never heard of each other", () =
     expect((await ask(wallet().core, "stellar_signTransaction", { chain: CHAIN, xdr })).error).toMatchObject({ code: E.unsupported_tx, message: expect.stringContaining("invokeHostFunction") });
     const explained = wallet({ describe: (_x, _c, tx) => (tx === null ? [{ label: "Action", value: "Swap 5" }] : undefined), transactions: "*" });
     await expect(site(explained.core).request("stellar_signTransaction", { chain: CHAIN, xdr })).resolves.toMatchObject({ hash: xdrOf("a contract call").hash });
-    expect(explained.shown[0]!.rows).toEqual([{ label: "Action", value: "Swap 5" }]);
-    expect(explained.shown[0]!.fee).toBeUndefined();
+    expect(explained.shown[0]!.rows).toEqual([{ label: "Action", value: "Swap 5" }, { label: "Network", value: "Stellar Testnet" }]);
+    expect(explained.shown[0]!.fee).toMatch(/^up to 0\.\d+ XLM$/); // the most it can cost is readable even when the rest is not
+    const dear = fromBase64(xdr)!;
+    dear.fill(0xff, 40, 44); // the fee comes after the type and the source account
+    expect((await ask(wallet({ describe: () => [{ label: "Action", value: "Swap 5" }] }).core, "stellar_signTransaction", { chain: CHAIN, xdr: toBase64(dear) })).error.code).toBe(E.unsupported_tx);
   });
 });
 
@@ -548,4 +553,56 @@ it("base64 has one spelling", () => {
   expect(fromBase64("YQ==")).toEqual(Uint8Array.of(97));
   for (const bad of ["YQ", "YQ=", "YR==", "YQ==\n", " YQ==", "Y-==", "=", "====", null, 5]) expect(fromBase64(bad), String(bad)).toBeNull();
   expect(fromBase64("AAAA", 2)).toBeNull();
+});
+
+// ---------------------------------------------------------------------------------------------
+// What an independent review found in this family in December 2026. Each was shown to work before it was fixed.
+
+describe("review findings, December 2026", () => {
+  const muxed = (address: string, id = 7) => encodeKey(VERSION.muxed, Uint8Array.of(...accountKey(address)!, 0, 0, 0, 0, 0, 0, 0, id));
+  const pay = (over: Partial<PaymentFields> = {}) => toBase64(writePayment({ source: me.address, sequence: 42n, fee: 100, maxTime: BigInt(Math.floor(NOW / 1000) + 600), memo: { type: "none" }, destination: other.address, asset: "native", amount: 125_000_000n, ...over }));
+
+  it("the user's own account is theirs in its muxed form too: the number in it means nothing to the network", async () => {
+    const w = wallet();
+    const r = await ask(w.core, "stellar_signTransaction", { chain: CHAIN, xdr: pay({ source: muxed(me.address) }) });
+    const from = w.shown[0]!.rows.find((x) => x.label === "From")!;
+    expect(from).toEqual({ label: "From", value: muxed(me.address) }); // no "this is not the account you are signing with"
+    expect(checkSignedPayment(r.result.xdr, { chain: CHAIN, account: me.address, destination: other.address, amount: "12.5", now: NOW })).toMatchObject({ ok: true });
+    const theirs = wallet();
+    await ask(theirs.core, "stellar_signTransaction", { chain: CHAIN, xdr: pay({ source: muxed(other.address) }) });
+    expect(theirs.shown[0]!.rows.find((x) => x.label === "From")).toMatchObject({ value: muxed(other.address), warn: expect.any(String) });
+  });
+
+  it("verifies as strictly as the network: a signature that passes only the looser equation is refused", async () => {
+    // The key's owner can add a point of small order to R. Half of the world's verifiers accept that, and the network does not.
+    const Point = ed25519.Point;
+    const number = (b: Uint8Array) => b.reduceRight((n, x) => (n << 8n) | BigInt(x), 0n);
+    const hash = transactionHash(splitEnvelope(fromBase64(pay())!).signed, STELLAR_CHAINS[CHAIN]!.passphrase);
+    const { scalar, pointBytes } = ed25519.utils.getExtendedPublicKey(decodeKey(VERSION.seed, me.seed)!);
+    const make = (torsion: boolean) => {
+      const r = 123456789n;
+      const R = (torsion ? Point.BASE.multiply(r).add(Point.fromHex("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05")) : Point.BASE.multiply(r)).toBytes();
+      const k = number(createHash("sha512").update(R).update(pointBytes).update(hash).digest()) % Point.Fn.ORDER;
+      return Uint8Array.of(...R, ...Point.Fn.toBytes((r + k * scalar) % Point.Fn.ORDER));
+    };
+    expect(ed25519.verify(make(true), hash, pointBytes, { zip215: false })).toBe(true); // the looser one
+    expect(verifySignature(me.address, hash, make(true))).toBe(false);
+    expect(verifySignature(me.address, hash, make(false))).toBe(true);
+  });
+
+  it("a token is the bytes of its code: one that a text decoder would tidy up is not read as another", async () => {
+    const xdr = fromBase64(pay({ asset: { code: "A", issuer: issuer.address } }))!;
+    const at = Buffer.from(xdr).indexOf(Buffer.from([0, 0, 0, 1, 0x41, 0, 0, 0])) + 4;
+    expect(readTransaction(splitEnvelope(xdr)).operations[0]).toMatchObject({ asset: { code: "A" } });
+    xdr.set([0xef, 0xbb, 0xbf, 0x41], at); // a byte order mark, and then "A"
+    expect(() => readTransaction(splitEnvelope(xdr))).toThrow(/asset code/);
+  });
+
+  it("SECURITY: a plain http page does not get a login to the https site of the same name", async () => {
+    const xdr = fixtures.logins["site.example"];
+    const login = async (origin: string) => (await ask(wallet().core, "stellar_signTransaction", { chain: CHAIN, xdr }, { origin })).error?.code;
+    expect(await login("https://site.example")).toBeUndefined();
+    expect(await login("http://site.example")).toBe(E.unsupported_tx);
+    expect(await login("https://site.example:8443")).toBe(E.unsupported_tx);
+  });
 });

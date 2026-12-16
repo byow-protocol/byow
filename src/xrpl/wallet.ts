@@ -8,8 +8,8 @@
 
 import { ByowError } from "../protocol.js";
 import type { HandlerSet } from "../wallet/combine.js";
-import { assertWanted, type Handler } from "../wallet/core.js";
-import type { Asking, SignView } from "../wallet/review.js";
+import { assertWanted, failure, type Handler } from "../wallet/core.js";
+import { problemRow, withNetwork, type ConnectView, type SignView } from "../wallet/review.js";
 import {
   DEFAULT_TRANSACTIONS,
   XRPL_CONNECT,
@@ -19,6 +19,7 @@ import {
   formatDrops,
   isValidClassicAddress,
   networkIdFor,
+  networkName,
   signInTransaction,
   txAddresses,
   validateConnectParams,
@@ -31,12 +32,16 @@ import {
 export interface XrplSigner {
   /** CAIP-2 chains this signer will act on, e.g. ["xrpl:1"]. */
   chains: string[];
-  getAccount(): Promise<{ address: string; publicKey: string }>;
+  /**
+   * The account on this chain. A test network is best given a key of its own: below network id 1024 a transaction does not say which
+   * network it is for.
+   */
+  getAccount(chain: string): Promise<{ address: string; publicKey: string }>;
   /**
    * Sign a complete transaction exactly as given. This is the only thing a signer does: a sign-in proof is a
    * transaction too, so a hardware wallet or anything else that can only sign transactions is a full signer.
    */
-  signTx(tx: Record<string, unknown>): Promise<{ tx_blob: string; hash: string }>;
+  signTx(tx: Record<string, unknown>, chain: string): Promise<{ tx_blob: string; hash: string }>;
 }
 
 /** The only things a network adapter may supply. It never sees or rewrites the site's fields. */
@@ -62,7 +67,7 @@ export type { Asking } from "../wallet/review.js";
 /** The review screen, as this family calls it. A `Review` written for every chain (byow-protocol/wallet) fits here as it is. */
 export interface XrplReview {
   /** Show who is asking and which address will be shared. Resolve true on approve. */
-  connect(v: Asking & { chain: string; address: string; challenge?: string }): Promise<boolean>;
+  connect(v: ConnectView): Promise<boolean>;
   /**
    * Show the decoded transaction. Resolve true on approve.
    * `askedAccount` is the account the site wants signed for. If it differs from `address` the request will be
@@ -98,7 +103,14 @@ export function xrplHandlers(o: XrplWalletOptions): HandlerSet {
   const maxWindow = o.maxLedgerWindow ?? 1000;
   const now = o.now ?? Date.now;
   const declined = () => new ByowError("user_rejected", "The user declined.");
-  const unprepared = () => new ByowError("internal", "The wallet could not prepare the transaction.");
+  const unprepared = (cause: unknown) => failure("The wallet could not prepare the transaction.", cause);
+  const nonsense = (what: string): never => {
+    throw new Error(`the network adapter supplied ${what}`);
+  };
+  const dear = () => new ByowError("unsupported_tx", "The fee is above what this wallet will sign.");
+  const tooDear = (): never => {
+    throw dear();
+  };
   const ok32 = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 1 && n <= UINT32_MAX;
 
   const connect: Handler = async (params, ctx): Promise<ConnectResult> => {
@@ -106,14 +118,14 @@ export function xrplHandlers(o: XrplWalletOptions): HandlerSet {
     if (!o.signer.chains.includes(p.chain)) throw new ByowError("unsupported_chain", `${p.chain} is not supported by this wallet.`, { supported: o.signer.chains });
     // A proof is bound to whoever asked. With nobody identifiable asking, there is nothing to bind it to.
     if (p.challenge !== undefined && ctx.origin === null) throw new ByowError("bad_params", "A sign-in proof needs an origin to be bound to, and this request has none.");
-    const { address, publicKey } = await o.signer.getAccount();
-    if (!(await o.review.connect({ origin: ctx.origin, originProof: ctx.originProof, chain: p.chain, address, ...(p.challenge === undefined ? {} : { challenge: p.challenge }) }))) throw declined();
+    const { address, publicKey } = await o.signer.getAccount(p.chain);
+    if (!(await o.review.connect({ origin: ctx.origin, originProof: ctx.originProof, chain: p.chain, network: networkName(p.chain), address, ...(p.challenge === undefined ? {} : { challenge: p.challenge }) }))) throw declined();
     assertWanted(ctx, now);
     if (p.challenge === undefined) return { address, publicKey };
     // The wallet writes the origin it saw into the proof. The site never supplies it, so a proof cannot be
     // harvested by one site for use at another.
     const tx = signInTransaction({ address, publicKey }, { origin: ctx.origin!, chain: p.chain, challenge: p.challenge, iat: Math.floor(now() / 1000) });
-    const { tx_blob } = await o.signer.signTx(tx);
+    const { tx_blob } = await o.signer.signTx(tx, p.chain);
     return { address, publicKey, proof: tx_blob };
   };
 
@@ -121,45 +133,51 @@ export function xrplHandlers(o: XrplWalletOptions): HandlerSet {
     const p = validateSignParams(params);
     if (!o.signer.chains.includes(p.chain)) throw new ByowError("unsupported_chain", `${p.chain} is not supported by this wallet.`, { supported: o.signer.chains });
     const tx = p.tx_json;
+    // On the networks with an id up to 1024 a transaction does not say which one it is for. With one key on the real ledger and on a test one,
+    // a site that asks for test money and chooses these numbers itself gets a payment that is good on the real ledger.
+    if (p.chain !== "xrpl:0" && networkIdFor(p.chain) === undefined && o.signer.chains.includes("xrpl:0") && ["Sequence", "TicketSequence", "LastLedgerSequence"].some((k) => tx[k] !== undefined)) {
+      throw new ByowError("unsupported_tx", "On a test network this wallet chooses Sequence and LastLedgerSequence itself: a transaction that fits the real ledger would be good there too.");
+    }
+    if (tx.Fee !== undefined && (typeof tx.Fee !== "string" || !/^\d{1,12}$/.test(tx.Fee) || BigInt(tx.Fee) > maxFee)) tooDear();
 
-    // Everything before the user approves must reveal nothing about this wallet to the site: not its address
-    // (so the account check is AFTER approval), not whether it is funded (so network failures are generic).
-    const rows = o.describe?.(tx, p.chain) ?? describeTx(tx, p.chain);
+    // Everything before the user approves must reveal nothing about this wallet to the site: not its address (so the account check is
+    // AFTER approval), and not what it holds or whether it is funded (so the user hears first that a transaction cannot be made: problemRow).
+    const rows = withNetwork(o.describe?.(tx, p.chain) ?? describeTx(tx, p.chain), networkName(p.chain));
     for (const a of [...txAddresses(tx), ...(p.account ? [p.account] : [])]) {
       if (!(await isValidClassicAddress(a))) throw new ByowError("bad_params", `${a.slice(0, 40)} is not a valid XRPL address (bad checksum)`);
     }
 
     // Fill what the site left out, and only that. A field the site set is signed as sent or not at all.
-    const acct = await o.signer.getAccount();
+    const acct = await o.signer.getAccount(p.chain);
     const full: Record<string, unknown> = { ...tx };
     if (full.Account === undefined) full.Account = acct.address;
     const needsSequence = full.Sequence === undefined && full.TicketSequence === undefined;
-    if (needsSequence || full.Fee === undefined || full.LastLedgerSequence === undefined) {
-      let fill: FillFields;
-      try {
-        fill = await o.network.fill(p.chain, acct.address);
-      } catch {
-        throw unprepared();
-      }
-      if (typeof fill.Fee !== "string" || !/^\d{1,12}$/.test(fill.Fee)) throw unprepared();
-      if (!ok32(fill.Sequence) || !ok32(fill.LastLedgerSequence) || !ok32(fill.ledgerIndex)) throw unprepared();
-      if (fill.LastLedgerSequence <= fill.ledgerIndex || fill.LastLedgerSequence - fill.ledgerIndex > maxWindow) throw unprepared();
+    const complete = async (): Promise<void> => {
+      if (!needsSequence && full.Fee !== undefined && full.LastLedgerSequence !== undefined) return;
+      const fill: FillFields = await o.network.fill(p.chain, acct.address);
+      if (typeof fill.Fee !== "string" || !/^\d{1,12}$/.test(fill.Fee)) nonsense("a Fee that is not a number of drops");
+      if (!ok32(fill.Sequence) || !ok32(fill.LastLedgerSequence) || !ok32(fill.ledgerIndex)) nonsense("a Sequence, LastLedgerSequence or ledgerIndex that is not one");
+      if (fill.LastLedgerSequence <= fill.ledgerIndex || fill.LastLedgerSequence - fill.ledgerIndex > maxWindow) nonsense(`a LastLedgerSequence that is not within ${maxWindow} ledgers of the current one`);
       // Copy the fields by name. Spreading `fill` would let a buggy adapter rewrite Destination or Amount.
       if (needsSequence) full.Sequence = fill.Sequence;
       if (full.Fee === undefined) full.Fee = fill.Fee;
       if (full.LastLedgerSequence === undefined) full.LastLedgerSequence = fill.LastLedgerSequence;
       if (full.NetworkID === undefined && fill.NetworkID !== undefined) {
-        if (!ok32(fill.NetworkID) || (networkIdFor(p.chain) ?? fill.NetworkID) !== fill.NetworkID) throw unprepared();
+        if (!ok32(fill.NetworkID) || (networkIdFor(p.chain) ?? fill.NetworkID) !== fill.NetworkID) nonsense("another network's NetworkID");
         full.NetworkID = fill.NetworkID;
       }
+    };
+    let problem: ByowError | null = null;
+    try {
+      await complete();
+      if (BigInt(full.Fee as string) > maxFee) problem = dear();
+    } catch (e) {
+      problem = unprepared(e);
     }
     // A chain whose network id is above 1024 needs it in the transaction, however much else the site filled in.
     if (full.NetworkID === undefined) {
       const id = networkIdFor(p.chain);
       if (id !== undefined) full.NetworkID = id;
-    }
-    if (typeof full.Fee !== "string" || !/^\d{1,12}$/.test(full.Fee) || BigInt(full.Fee) > maxFee) {
-      throw new ByowError("unsupported_tx", "The fee is above what this wallet will sign.");
     }
 
     const willSubmit = p.submit && !!o.network.submit;
@@ -168,17 +186,19 @@ export function xrplHandlers(o: XrplWalletOptions): HandlerSet {
       origin: ctx.origin,
       originProof: ctx.originProof,
       chain: p.chain,
+      network: networkName(p.chain),
       address: acct.address,
       ...(p.account ? { askedAccount: p.account } : {}),
-      rows,
-      fee: formatDrops(full.Fee, p.chain),
+      rows: problem ? [problemRow(problem.code === "unsupported_tx" ? "The fee is above what this wallet pays." : "The ledger has no such account yet (it needs some money first), or did not answer."), ...rows] : rows,
+      fee: typeof full.Fee === "string" ? formatDrops(full.Fee, p.chain) : "unknown",
       submit: willSubmit,
     });
     if (!approved) throw declined();
     assertWanted(ctx, now);
     if (p.account && p.account !== acct.address) throw new ByowError("wrong_account", "The wallet's account is not the one the site asked for.");
+    if (problem) throw problem;
 
-    const signed = await o.signer.signTx(full);
+    const signed = await o.signer.signTx(full, p.chain);
     const result: SignResult = { tx_blob: signed.tx_blob, hash: signed.hash, submitted: false };
     if (!willSubmit) return result;
     // The signed transaction goes back to the site whatever happens next: the same blob is the same transaction,

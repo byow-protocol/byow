@@ -36,9 +36,15 @@ describe("checkSignInText", () => {
       [{ address: "0x0000000000000000000000000000000000000001" }, /address/],
       [{ reference: "1" }, /chain/],
       [{ challenge: "anothernonce" }, /challenge/],
-      [{ blockchain: "Stellar" }, /origin/], // the same first line
+      [{ blockchain: "Stellar" }, /not the sign-in text/], // the same site, and another kind of account
     ];
     for (const [over, reason] of cases) expect(checkSignInText(signInText(fields), want(over)), JSON.stringify(over)).toMatchObject({ ok: false, reason: expect.stringMatching(reason) });
+  });
+
+  it("names both sites when they differ, and says so when the server is configured with something that is not an origin", () => {
+    expect(checkSignInText(signInText(fields), want({ origin: ["https://a.example", "https://b.example"] }))).toEqual({ ok: false, reason: `signed for another origin: ${fields.origin}, and this site is https://a.example or https://b.example` });
+    for (const bad of ["your.site", "your.site:443", "localhost:5173", "", "https://"]) expect(() => checkSignInText(signInText(fields), want({ origin: bad })), bad).toThrow(/written in full/);
+    expect(() => checkSignInText(signInText(fields), want({ origin: "app://wallet" }))).not.toThrow();
   });
 
   it("refuses anything added, removed or moved: there is one text and no parser to fool", () => {

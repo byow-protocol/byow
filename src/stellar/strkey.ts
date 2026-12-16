@@ -62,8 +62,15 @@ export function decodeKey(version: number, text: unknown): Uint8Array | null {
   return bytes[0] === version && key.length === LENGTH[version] && encodeKey(version, key) === text ? key.slice() : null;
 }
 
+/** The account address (G...) of a 32-byte ed25519 public key. */
+export const accountAddress = (publicKey: Uint8Array): string => encodeKey(VERSION.account, publicKey);
 /** The public key an account address is, or null when it is not one. */
 export const accountKey = (address: unknown): Uint8Array | null => decodeKey(VERSION.account, address);
 export const isAccount = (v: unknown): v is string => accountKey(v) !== null;
+/** The account behind an address: a muxed one (M...) is an account and a number, and the number means nothing to the network. */
+export function plainAccount(address: string): string {
+  const muxed = decodeKey(VERSION.muxed, address);
+  return muxed ? encodeKey(VERSION.account, muxed.subarray(0, 32)) : address;
+}
 /** Where a payment can go: an account, or an account with a number (a muxed address). */
 export const isDestination = (v: unknown): v is string => isAccount(v) || decodeKey(VERSION.muxed, v) !== null;

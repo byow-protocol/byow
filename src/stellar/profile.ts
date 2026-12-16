@@ -12,7 +12,7 @@ import { TEXT_CHALLENGE_RE } from "../signin.js";
 import { isAccount, isDestination } from "./strkey.js";
 import { readTransaction, splitEnvelope, writePayment, type Asset, type Envelope, type Memo } from "./xdr.js";
 
-export { isAccount } from "./strkey.js";
+export { accountAddress, isAccount } from "./strkey.js";
 export type { Asset, Memo, Operation, Transaction } from "./xdr.js";
 
 export const STELLAR_FAMILY = "stellar";

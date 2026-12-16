@@ -8,8 +8,8 @@
 import { ByowError, safeText } from "../protocol.js";
 import { assertOwnSignIn, signInText } from "../signin.js";
 import type { HandlerSet } from "../wallet/combine.js";
-import { assertWanted, type Handler, type HandlerContext } from "../wallet/core.js";
-import { messageRows, type Review, type Row } from "../wallet/review.js";
+import { assertWanted, failure, type Handler, type HandlerContext } from "../wallet/core.js";
+import { messageRows, problemRow, withNetwork, type Review, type Row } from "../wallet/review.js";
 import { checksumAddress, decodeTx, fromHex, hashMessage, isHex, keccak, parseQuantity, recoverAddress, sameAddress, signedTx, toHex, unsignedTx, utf8, type FullTx } from "./encoding.js";
 import {
   EVM_ACCOUNT_NAME,
@@ -42,8 +42,8 @@ export type EvmSigning =
 export interface EvmSigner {
   /** CAIP-2 chains this signer will act on, e.g. ["eip155:1440000"]. */
   chains: string[];
-  /** `contract: true` for a smart account, whose signatures only its contract can check. */
-  getAccount(): Promise<{ address: string; contract?: boolean }>;
+  /** The account on this chain. `contract: true` for a smart account, whose signatures only its contract can check. */
+  getAccount(chain: string): Promise<{ address: string; contract?: boolean }>;
   /** Sign 32 bytes with the account's key: 65 bytes of 0x-prefixed hex (r, s, v). The kit made the hash, and checks the answer. */
   sign(hash: Uint8Array, what: EvmSigning): Promise<string>;
   /** A smart account sends through its own machinery (ERC-4337, a relayer). Resolve the hash of the transaction that carried it. */
@@ -186,15 +186,15 @@ export function describeTypedData(td: TypedData, chain: string): Row[] {
 export function evmHandlers(o: EvmWalletOptions): HandlerSet {
   const now = o.now ?? Date.now;
   const declined = () => new ByowError("user_rejected", "The user declined.");
-  const unprepared = () => new ByowError("internal", "The wallet could not prepare the transaction.");
+  const unprepared = (cause: unknown) => failure("The wallet could not prepare the transaction.", cause);
   const ceiling = (chain: string): bigint => (typeof o.maxFee === "function" ? o.maxFee(chain) : o.maxFee ?? BigInt(EVM_CHAINS[chain]?.feeCeiling ?? 1) * COIN);
 
   const supported = (chain: string): string => {
     if (!o.signer.chains.includes(chain)) throw new ByowError("unsupported_chain", `${chain} is not supported by this wallet.`, { supported: o.signer.chains });
     return chain;
   };
-  const account = async () => {
-    const a = await o.signer.getAccount();
+  const account = async (chain: string) => {
+    const a = await o.signer.getAccount(chain);
     return { address: checksumAddress(a.address), contract: a.contract === true };
   };
   const who = (ctx: HandlerContext) => ({ origin: ctx.origin, originProof: ctx.originProof });
@@ -220,8 +220,8 @@ export function evmHandlers(o: EvmWalletOptions): HandlerSet {
     const p = validateConnectParams(params);
     supported(p.chain);
     if (p.challenge !== undefined && ctx.origin === null) throw new ByowError("bad_params", "A sign-in proof needs an origin to be bound to, and this request has none.");
-    const acct = await account();
-    if (!(await o.review.connect({ ...who(ctx), chain: p.chain, address: acct.address, ...(p.challenge === undefined ? {} : { challenge: p.challenge }) }))) throw declined();
+    const acct = await account(p.chain);
+    if (!(await o.review.connect({ ...who(ctx), chain: p.chain, network: evmChainName(p.chain), address: acct.address, ...(p.challenge === undefined ? {} : { challenge: p.challenge }) }))) throw declined();
     assertWanted(ctx, now);
     if (p.challenge === undefined) return { address: acct.address };
     // The wallet writes the origin it saw. The site never supplies it, so a proof cannot be collected for use elsewhere.
@@ -234,8 +234,8 @@ export function evmHandlers(o: EvmWalletOptions): HandlerSet {
     supported(p.chain);
     const message = p.message !== undefined ? utf8(p.message) : fromHex(p.data!);
     assertOwnSignIn(new TextDecoder().decode(message), ctx.origin);
-    const acct = await account();
-    if (!(await o.review.sign({ what: "message", ...who(ctx), chain: p.chain, address: acct.address, ...(p.account ? { askedAccount: p.account } : {}), rows: messageRows(message) }))) throw declined();
+    const acct = await account(p.chain);
+    if (!(await o.review.sign({ what: "message", ...who(ctx), chain: p.chain, network: evmChainName(p.chain), address: acct.address, ...(p.account ? { askedAccount: p.account } : {}), rows: messageRows(message) }))) throw declined();
     assertWanted(ctx, now);
     assertAccount(p.account, acct.address);
     return { address: acct.address, signature: await sign(acct, hashMessage(message), { kind: "message", chain: p.chain, message }) };
@@ -245,8 +245,8 @@ export function evmHandlers(o: EvmWalletOptions): HandlerSet {
     const p = validateTypedDataParams(params);
     supported(p.chain);
     const rows = describeTypedData(p.typedData, p.chain);
-    const acct = await account();
-    if (!(await o.review.sign({ what: "typed data", ...who(ctx), chain: p.chain, address: acct.address, ...(p.account ? { askedAccount: p.account } : {}), rows }))) throw declined();
+    const acct = await account(p.chain);
+    if (!(await o.review.sign({ what: "typed data", ...who(ctx), chain: p.chain, network: evmChainName(p.chain), address: acct.address, ...(p.account ? { askedAccount: p.account } : {}), rows }))) throw declined();
     assertWanted(ctx, now);
     assertAccount(p.account, acct.address);
     return { address: acct.address, signature: await sign(acct, hashTypedData(p.typedData), { kind: "typed data", chain: p.chain, typedData: p.typedData }) };
@@ -260,22 +260,26 @@ export function evmHandlers(o: EvmWalletOptions): HandlerSet {
     return t && symbol && Number.isInteger(t.decimals) && t.decimals >= 0 && t.decimals <= 36 ? { symbol, decimals: t.decimals } : null;
   };
 
+  /** What the site's own fields already rule out, before anybody is asked anything. */
+  const refuseOutright = (chain: string, tx: EvmTx): void => {
+    const set = (k: keyof EvmTx) => parseQuantity(tx[k]);
+    if ((set("type") ?? 0n) > 2n) unsupported("This wallet does not sign that type of transaction.");
+    const [most, tip] = [set("gasPrice") ?? set("maxFeePerGas"), set("maxPriorityFeePerGas")];
+    if (most !== null && tip !== null && tip > most) unsupported("The priority fee is above the maximum fee.");
+    if (most !== null && (set("gas") ?? 21_000n) * most > ceiling(chain)) unsupported("The fee is above what this wallet will sign.");
+  };
+
   /** The site's fields as they are, and the rest from the network, each one checked and taken by name. */
   const complete = async (chain: string, tx: EvmTx, from: string): Promise<FullTx> => {
     const set = (k: keyof EvmTx) => parseQuantity(tx[k]) ?? undefined;
     const type = set("type");
-    if (type !== undefined && type > 2n) unsupported("This wallet does not sign that type of transaction.");
     const fixedFee = set("gasPrice") ?? set("maxFeePerGas");
     let fill: Partial<EvmFill> = {};
     if (set("nonce") === undefined || set("gas") === undefined || fixedFee === undefined || (set("gasPrice") === undefined && set("maxPriorityFeePerGas") === undefined)) {
-      try {
-        fill = await o.network.fill(chain, { ...tx, from });
-      } catch {
-        throw unprepared(); // why would tell the site about the account: whether it is funded, say
-      }
+      fill = await o.network.fill(chain, { ...tx, from });
     }
     const num = (v: unknown, max: bigint): bigint => {
-      if (typeof v !== "bigint" || v < 0n || v > max) throw unprepared();
+      if (typeof v !== "bigint" || v < 0n || v > max) throw new Error("the network adapter left out a number, or supplied one that cannot be right");
       return v;
     };
     const nonce = num(set("nonce") ?? fill.nonce, (1n << 64n) - 2n); // EIP-2681
@@ -289,8 +293,7 @@ export function evmHandlers(o: EvmWalletOptions): HandlerSet {
     if (tip > maxFeePerGas) {
       // Whichever of the two the site left to us gives way. The ceiling still holds.
       if (set("maxPriorityFeePerGas") === undefined) tip = maxFeePerGas;
-      else if (set("maxFeePerGas") === undefined) maxFeePerGas += tip;
-      else unsupported("The priority fee is above the maximum fee.");
+      else maxFeePerGas += tip; // refuseOutright has seen to the case where the site set both
     }
     return { ...base, type: 2, maxFeePerGas, maxPriorityFeePerGas: tip };
   };
@@ -298,26 +301,40 @@ export function evmHandlers(o: EvmWalletOptions): HandlerSet {
   const send: Handler = async (params, ctx): Promise<EvmSendResult> => {
     const p = validateSendParams(params);
     supported(p.chain);
-    const rows = o.describe?.(p.tx, p.chain) ?? describeTx(p.tx, p.chain, await token(p.chain, p.tx));
-    const acct = await account();
+    refuseOutright(p.chain, p.tx);
+    const rows = withNetwork(o.describe?.(p.tx, p.chain) ?? describeTx(p.tx, p.chain, await token(p.chain, p.tx)), evmChainName(p.chain));
+    const acct = await account(p.chain);
     if (acct.contract && !o.signer.send) unsupported("This wallet's account cannot send transactions.");
 
-    const full = acct.contract ? null : await complete(p.chain, p.tx, acct.address);
+    // Whatever goes wrong from here on can depend on the account (a node works out the gas as if it had sent this), so the user hears it
+    // first: see problemRow.
+    let full: FullTx | null = null;
+    let problem: ByowError | null = null;
+    if (!acct.contract) {
+      try {
+        full = await complete(p.chain, p.tx, acct.address);
+      } catch (e) {
+        problem = unprepared(e);
+      }
+    }
     const maxCost = full ? full.gas * (full.gasPrice ?? full.maxFeePerGas!) : 0n;
-    if (maxCost > ceiling(p.chain)) unsupported("The fee is above what this wallet will sign.");
+    if (maxCost > ceiling(p.chain)) problem = new ByowError("unsupported_tx", "The fee is above what this wallet will sign.");
+    const why = full ? "The fee is above what this wallet pays." : "The network says that this would fail (too little money, for one), or it did not answer.";
     const approved = await o.review.sign({
       what: "transaction",
       ...who(ctx),
       chain: p.chain,
+      network: evmChainName(p.chain),
       address: acct.address,
       ...(p.account ? { askedAccount: p.account } : {}),
-      rows,
+      rows: problem ? [problemRow(why), ...rows] : rows,
       ...(full ? { fee: `up to ${formatCoin(maxCost, p.chain)}${EVM_CHAINS[p.chain]?.dataFee ? ", and this network's data fee on top" : ""}` } : {}),
       submit: acct.contract || !!o.network.submit,
     });
     if (!approved) throw declined();
     assertWanted(ctx, now);
     assertAccount(p.account, acct.address);
+    if (problem) throw problem;
 
     if (!full) {
       const { hash } = await o.signer.send!(p.chain, p.tx);

@@ -4,7 +4,7 @@
 // Verified here: addresses held by one key, which is what wallets give people (native segwit, taproot by its key, segwit inside
 // P2SH, and the old P2PKH). A multisig or a script address is answered "cannot tell", never "yes".
 
-import { OutScript, RawWitness, SigHash, Transaction } from "@scure/btc-signer";
+import { OutScript, RawTx, RawWitness, SigHash, Transaction } from "@scure/btc-signer";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -85,6 +85,11 @@ export function readMessage(a: ParsedAddress, message: string, signature: unknow
       if (!native) return a.lock.type === "wsh" ? no(CANNOT_TELL) : no("this kind of address needs the full form of signature");
       return checkInput(a, toSign(message, a.script), RawWitness.decode(bytes), undefined);
     }
+    if (form === undefined && a.lock.type === "sh") {
+      // Until 2026 the short form was allowed here too. It leaves out the script the address hides, which follows from the key.
+      const witness = shortForm(bytes);
+      if (witness?.[1]) return checkInput(a, toSign(message, a.script), witness, Uint8Array.of(22, 0, 20, ...hash160(witness[1])));
+    }
     const tx = Transaction.fromRaw(bytes, OPTIONS);
     const input = tx.inputsLength === 1 ? tx.getInput(0) : undefined;
     const output = tx.outputsLength === 1 ? tx.getOutput(0) : undefined;
@@ -99,10 +104,20 @@ export function readMessage(a: ParsedAddress, message: string, signature: unknow
 
 const CANNOT_TELL = "this check does not read multisig and script addresses";
 
+/** A signature and a key, when that is all these bytes are. */
+function shortForm(bytes: Uint8Array): Uint8Array[] | null {
+  try {
+    const witness = RawWitness.decode(bytes);
+    return witness.length === 2 && witness[1]!.length === 33 ? witness : null;
+  } catch {
+    return null;
+  }
+}
+
 function checkInput(a: ParsedAddress, tx: Transaction, witness: Uint8Array[], scriptSig: Uint8Array | undefined): MessageCheck {
   const { lock } = a;
   const yes = (b: boolean): MessageCheck => (b ? { ok: true } : { ok: false, reason: "the signature does not verify" });
-  if (lock.type === "tr" && "pubkey" in lock) {
+  if (lock.type === "tr") {
     const [signature, ...more] = witness;
     if (!signature || scriptSig?.length) return yes(false);
     if (more.length) return { ok: false, reason: CANNOT_TELL }; // a script in the tree, or an annex
@@ -111,20 +126,20 @@ function checkInput(a: ParsedAddress, tx: Transaction, witness: Uint8Array[], sc
     return yes(schnorrValid(signature.subarray(0, 64), taprootHash(tx, 0, [a.script], sighash, [0n]), lock.pubkey));
   }
   let hash: Uint8Array;
-  if (lock.type === "wpkh" && "hash" in lock) {
+  if (lock.type === "wpkh") {
     if (scriptSig?.length) return yes(false);
     hash = lock.hash;
-  } else if (lock.type === "sh" && "hash" in lock) {
+  } else if (lock.type === "sh") {
     // The script the address hides has to be shown: 0x16, then "witness version 0, this key hash".
     const redeem = scriptSig?.length === 23 && scriptSig[0] === 22 ? scriptSig.subarray(1) : undefined;
     if (!redeem || redeem[0] !== 0 || redeem[1] !== 20) return { ok: false, reason: CANNOT_TELL };
     if (!sameBytes(hash160(redeem), lock.hash)) return yes(false);
     hash = redeem.subarray(2);
-  } else if (lock.type === "pkh" && "hash" in lock) {
+  } else if (lock.type === "pkh") {
     const items = scriptSig && !witness.length ? pushes(scriptSig) : null;
     if (items?.length !== 2) return yes(false);
     const [signature, key] = items as [Uint8Array, Uint8Array];
-    return yes(sameBytes(hash160(key), lock.hash) && ecdsaValid(signature, oldHash(tx, a.script), key));
+    return yes(sameBytes(hash160(key), lock.hash) && ecdsaValid(signature, oldHash(tx, 0, a.script), key));
   } else return { ok: false, reason: CANNOT_TELL };
   const [signature, key, ...more] = witness;
   if (!key || more.length || key.length !== 33 || !sameBytes(hash160(key), hash)) return yes(false);
@@ -132,7 +147,7 @@ function checkInput(a: ParsedAddress, tx: Transaction, witness: Uint8Array[], sc
 }
 
 /** The items a script pushes, when pushing (at most 75 bytes at a time) is all it does. */
-function pushes(script: Uint8Array): Uint8Array[] | null {
+export function pushes(script: Uint8Array): Uint8Array[] | null {
   const out: Uint8Array[] = [];
   for (let i = 0; i < script.length; ) {
     const n = script[i]!;
@@ -143,17 +158,17 @@ function pushes(script: Uint8Array): Uint8Array[] | null {
   return out;
 }
 
-/** What was signed before segwit: the transaction with the output's script in place of the signature. */
-function oldHash(tx: Transaction, script: Uint8Array): Uint8Array {
-  const input = tx.getInput(0);
-  const out = concat(Uint8Array.of(1), Uint8Array.from(input.txid!).reverse(), le32(0), sized(script), le32(input.sequence!), Uint8Array.of(1), new Uint8Array(8), sized(OP_RETURN));
-  return sha256x2(concat(le32(tx.version), out, le32(tx.lockTime), le32(SigHash.ALL)));
+/** What was signed before segwit (SIGHASH_ALL): the transaction, with the coin's script where this input's signature goes. */
+export function oldHash(tx: Transaction, index: number, script: Uint8Array): Uint8Array {
+  const { version, lockTime, inputs, outputs } = RawTx.decode(tx.unsignedTx);
+  const bare = { segwitFlag: false, version, lockTime, outputs, inputs: inputs.map((input, i) => ({ ...input, finalScriptSig: i === index ? script : new Uint8Array() })), witnesses: undefined };
+  return sha256x2(concat(RawTx.encode(bare as never), le32(SigHash.ALL)));
 }
 
 /** The signmessage of Bitcoin's first wallets, for the addresses that begin with 1: 65 bytes the key is recovered from. */
 function legacy(a: ParsedAddress, message: string, bytes: Uint8Array): boolean {
   const head = bytes[0]! - 27;
-  if (head < 0 || head > 7 || !("hash" in a.lock)) return false;
+  if (head < 0 || head > 7 || a.lock.type !== "pkh") return false;
   const text = new TextEncoder().encode(message);
   const size = text.length < 253 ? Uint8Array.of(text.length) : text.length <= 0xffff ? Uint8Array.of(253, text.length, text.length >>> 8) : concat(Uint8Array.of(254), le32(text.length));
   const hash = sha256x2(concat(sized(new TextEncoder().encode("Bitcoin Signed Message:\n")), size, text));

@@ -1,16 +1,17 @@
 // Bitcoin: signed messages against BIP-322's official vectors, and a wallet on the kit with each kind of one-key address.
 // Transactions it signs have also been run through Bitcoin Core itself: experiments/chains.
 import { createHash } from "node:crypto";
-import { NETWORK, OutScript, SigHash, TEST_NETWORK, Transaction, p2pkh, p2sh, p2tr, p2wpkh, p2wsh, p2ms, WIF } from "@scure/btc-signer";
+import { NETWORK, OutScript, RawTx, SigHash, TEST_NETWORK, Transaction, p2pkh, p2sh, p2tr, p2wpkh, p2wsh, p2ms, WIF } from "@scure/btc-signer";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { toBase64 } from "../src/base64.js";
+import { fromBase64, toBase64 } from "../src/base64.js";
 import { ByowWallet, newChallenge, verifyAccount } from "../src/index.js";
 import { signInText } from "../src/signin.js";
 import { createWalletCore, type Review, type SignView } from "../src/wallet/index.js";
-import { BITCOIN, BITCOIN_CHAINS, BITCOIN_SIGNET, BITCOIN_TESTNET4, parseAddress } from "../src/bitcoin/address.js";
+import { BITCOIN, BITCOIN_CHAINS, BITCOIN_SIGNET, BITCOIN_TESTNET4, parseAddress, scriptAddress } from "../src/bitcoin/address.js";
 import { fullSignature, hash160, readMessage, segwitHash, toSign, toSpendId } from "../src/bitcoin/bip322.js";
 import { bitcoin, combinePsbts, readPsbt, type BitcoinPsbtResult, type BitcoinSendResult } from "../src/bitcoin/profile.js";
+import { psbtBytes, psbtMaps } from "../src/bitcoin/psbt.js";
 import { esploraNetwork, keySigner, type AddressKind } from "../src/bitcoin/signer.js";
 import { bitcoinVerified, checkPayment, checkSignedPsbt, checkSignedTransfer, keyMatches, verifyMessage, verifySignIn } from "../src/bitcoin/verify.js";
 import { bitcoinHandlers, formatSats, type BitcoinNetwork, type BitcoinSigner, type BitcoinWalletOptions, type Coin } from "../src/bitcoin/wallet.js";
@@ -113,14 +114,37 @@ describe("signed messages: BIP-322's own vectors", () => {
 });
 // ---------------------------------------------------------------------------------------------
 
-const COINS: Coin[] = [{ txid: "aa".repeat(32), vout: 0, value: 60_000n }, { txid: "bb".repeat(32), vout: 1, value: 50_000n }, { txid: "cc".repeat(32), vout: 2, value: 9_000n }];
-const network = (o: Partial<BitcoinNetwork> = {}): BitcoinNetwork => ({ coins: async () => COINS, feeRate: async () => 2.4, ...o });
+/** Transactions that made coins for this address: 60,000, 50,000 and 9,000 satoshis. A coin is only as real as the one that made it. */
+const made = (address: string, values = [60_000n, 50_000n, 9_000n]) =>
+  values.map((value, vout) => {
+    const tx = new Transaction({ allowUnknownOutputs: true });
+    tx.addInput({ txid: "ab".repeat(32), index: vout, witnessUtxo: { script: parseAddress(SHOP, CHAIN)!.script, amount: 1_000_000n } });
+    for (let i = 0; i < vout; i++) tx.addOutputAddress(SHOP, 1_000n, TEST_NETWORK);
+    tx.addOutput({ script: parseAddress(address, address.startsWith("bc1") || address.startsWith("3") ? BITCOIN : CHAIN)!.script, amount: value });
+    return { coin: { txid: tx.id, vout, value } satisfies Coin, raw: hex(tx.unsignedTx) };
+  });
+const network = (o: Partial<BitcoinNetwork> = {}): BitcoinNetwork => {
+  const known = new Map<string, string>();
+  return {
+    coins: async (_chain, address) => made(address).map(({ coin, raw }) => (known.set(coin.txid, raw), coin)),
+    feeRate: async () => 2.4,
+    transaction: async (_chain, txid) => known.get(txid) ?? "",
+    ...o,
+  };
+};
+/** As a real wallet has it: one key for bitcoin, and another for the test networks. */
+const REAL_KEY = "22".repeat(32); // anybody's
+const signerOf = (kind?: AddressKind): BitcoinSigner => {
+  const [real, test] = [keySigner(REAL_KEY, [BITCOIN], kind), keySigner(KEY, [CHAIN], kind)];
+  const on = (chain: string) => (chain === BITCOIN ? real : test);
+  return { chains: [CHAIN, BITCOIN], getAccount: (chain) => on(chain).getAccount(chain), sign: (hash, algorithm, what) => on(what.chain).sign(hash, algorithm, what) };
+};
 
 function wallet(o: Partial<BitcoinWalletOptions> & { approve?: boolean; kind?: AddressKind; noNetwork?: boolean } = {}) {
   const shown: SignView[] = [];
   const review: Review = { connect: async () => o.approve ?? true, sign: async (v) => (shown.push(v), o.approve ?? true) };
   const chains = [CHAIN, BITCOIN];
-  const core = createWalletCore({ info: { name: "Bitcoin Wallet", chains }, ...bitcoinHandlers({ signer: keySigner(KEY, chains, o.kind), review, ...(o.noNetwork ? {} : { network: network() }), ...o }) });
+  const core = createWalletCore({ info: { name: "Bitcoin Wallet", chains }, ...bitcoinHandlers({ signer: signerOf(o.kind), review, ...(o.noNetwork ? {} : { network: network() }), ...o }) });
   return { core, shown };
 }
 const site = (core: Parameters<typeof direct>[0]) => new ByowWallet(direct(core, SITE), { profiles: [bitcoinVerified({ origin: SITE })] });
@@ -129,7 +153,7 @@ describe.each(KINDS)("a site and a %s wallet that have never heard of each other
   it("signs in with one approval, and the server proves the address", async () => {
     const challenge = newChallenge();
     const account = JSON.parse(JSON.stringify(await site(wallet({ kind }).core).connect({ chains: [BITCOIN, CHAIN], challenge })));
-    expect(account).toMatchObject({ chain: BITCOIN, address: await addressOf(KEY, kind, BITCOIN), publicKey: expect.stringMatching(/^0[23]/) });
+    expect(account).toMatchObject({ chain: BITCOIN, address: await addressOf(REAL_KEY, kind, BITCOIN), publicKey: expect.stringMatching(/^0[23]/) });
     const o = { profiles: [bitcoinVerified({ origin: SITE })], chains: [BITCOIN], challenge };
     expect(await verifyAccount(account, o)).toMatchObject({ ok: true, address: account.address });
     expect((await verifyAccount(account, { ...o, challenge: newChallenge() })).ok).toBe(false);
@@ -155,7 +179,7 @@ describe.each(KINDS)("a site and a %s wallet that have never heard of each other
     const outs = Array.from({ length: tx.outputsLength }, (_, i) => [tx.getOutputAddress(i, TEST_NETWORK), tx.getOutput(i).amount] as const);
     expect(outs).toContainEqual([SHOP, 70_000n]);
     expect(outs.filter(([a]) => a !== SHOP).every(([a]) => a === me)).toBe(true); // the rest comes back
-    const spentNow = Array.from({ length: tx.inputsLength }, (_, i) => COINS.find((c) => c.txid === hex(tx.getInput(i).txid!))!.value).reduce((a, b) => a + b, 0n);
+    const spentNow = Array.from({ length: tx.inputsLength }, (_, i) => made(me).find((c) => c.coin.txid === hex(tx.getInput(i).txid!))!.coin.value).reduce((a, b) => a + b, 0n);
     const fee = spentNow - outs.reduce((n, [, v]) => n + v!, 0n);
     expect(shown[0]!.fee).toBe(formatSats(fee, CHAIN));
     expect(Number(fee) / tx.vsize).toBeGreaterThan(2.9); // the network asked for 2.4, rounded up to 3 whole satoshis
@@ -190,7 +214,7 @@ describe.each(KINDS)("a site and a %s wallet that have never heard of each other
     // Signed apart and put together, it is the same transaction.
     const apart = await site(theirs).request<BitcoinPsbtResult>("bip122_signPsbt", { chain: CHAIN, psbt: build(true), account: them.address });
     const whole = readPsbt(combinePsbts([half.psbt, apart.psbt]))!;
-    expect(checkSignedPsbt(build(true), { psbt: toBase64(whole.toPSBT()) }, { chain: CHAIN, account: them.address }).ok).toBe(true);
+    expect(checkSignedPsbt(build(true), { psbt: toBase64(whole.toPSBT()) }, { chain: CHAIN })).toEqual({ ok: true }); // both, so nobody in particular
   });
 });
 
@@ -344,7 +368,7 @@ describe("what the kit refuses, and what it never says", () => {
       ["bip122_sendTransfer", pay({ address: SHOP, amount: 1000 }), E.bad_params],
       ["bip122_sendTransfer", pay({ address: SHOP, amount: "2100000000000001" }), E.bad_params],
       ["bip122_sendTransfer", pay({ address: SHOP, amount: "1000", label: "hidden from the user" }), E.bad_params],
-      ["bip122_sendTransfer", pay({ address: SHOP, amount: "545" }), E.unsupported_tx],
+      ["bip122_sendTransfer", pay({ address: SHOP, amount: "293" }), E.unsupported_tx], // nodes pass on 294 and up to this kind of address
       ["bip122_signPsbt", { chain: CHAIN, psbt: "nope" }, E.bad_params],
       ["bip122_signPsbt", { chain: CHAIN, psbt: await psbt(), submit: 1 }, E.bad_params],
       ["bip122_signMessage", { chain: CHAIN }, E.bad_params],
@@ -431,6 +455,23 @@ describe("what the kit refuses, and what it never says", () => {
     const down = await ask(wallet({ network: network({ coins: async () => { throw new Error("502 for tb1qsecret"); } }) }).core, "bip122_sendTransfer", params);
     expect(poor).toEqual(down);
     expect(code(poor)).toBe(E.internal);
+    expect(JSON.stringify(down)).not.toContain("502");
+  });
+
+  it("SECURITY: nor does it answer before the user has acted, which any page could use to find out the balance, one silent question at a time", async () => {
+    for (const amount of ["500000", "20000"]) {
+      let act: (b: boolean) => void = () => {};
+      const asked: SignView[] = [];
+      const review: Review = { connect: async () => true, sign: (v) => (asked.push(v), new Promise((r) => (act = r))) };
+      let answered = false;
+      const answer = ask(wallet({ review }).core, "bip122_sendTransfer", { chain: CHAIN, recipients: [{ address: SHOP, amount }] }).then((r) => ((answered = true), r));
+      await vi.waitFor(() => expect(asked).toHaveLength(1));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(answered, amount).toBe(false);
+      expect(asked[0]!.rows[0]!.label, amount).toBe(amount === "500000" ? "Problem" : "Action"); // the user is told what the site is not
+      act(false);
+      expect(code(await answer), amount).toBe(E.user_rejected); // and the same no, whether it could have been paid or not
+    }
   });
 
   it("an untrusted network cannot change who is paid, raise the fee past the limit, or feed it nonsense", async () => {
@@ -439,7 +480,7 @@ describe("what the kit refuses, and what it never says", () => {
     expect(code(await run({ feeRate: async () => 5000, coins: async () => [{ txid: "aa".repeat(32), vout: 0, value: 10_000_000n }] }))).toBe(E.unsupported_tx);
     for (const feeRate of [NaN, -1, Infinity, 1e9, "2"]) expect(code(await run({ feeRate: async () => feeRate as never })), String(feeRate)).toBe(E.internal);
     for (const coins of [null, {}, [{ txid: "zz", vout: 0, value: 60_000n }], [{ txid: "aa".repeat(32), vout: -1, value: 60_000n }], [{ txid: "aa".repeat(32), vout: 0, value: 60000 }]]) expect(code(await run({ coins: async () => coins as never }))).toBe(E.internal);
-    const r = await run({ coins: async () => [{ ...COINS[0]!, address: "evil", script: "51" } as never] });
+    const r = await run({ coins: async () => [{ ...made(await addressOf(KEY))[0]!.coin, address: "evil", script: "51" } as never] });
     expect(checkSignedTransfer(params.recipients, r.result.tx, { chain: CHAIN }).ok).toBe(true);
   });
 
@@ -551,4 +592,245 @@ it("the profile knows Bitcoin's networks, and a multisig address is an address l
   const r = await site(wallet().core).request<BitcoinSendResult>("bip122_sendTransfer", { chain: CHAIN, recipients: [{ address: multisig, amount: 5000 }] });
   expect(r.verified).toBe(true);
   expect(verifyMessage(multisig, "hi", "smpAA==", { chain: CHAIN })).toMatchObject({ ok: false, reason: expect.stringMatching(/multisig/) });
+});
+
+// ---------------------------------------------------------------------------------------------
+// What an independent review found in this family in December 2026. Each was shown to work before it was fixed.
+
+describe("review findings, December 2026", () => {
+  const YES: Review = { connect: async () => true, sign: async () => true };
+  const coinOf = async (kind: AddressKind, key = KEY, chain = CHAIN) => parseAddress(await addressOf(key, kind, chain), chain)!;
+  const answer = async (psbt: string, kind: AddressKind = "segwit", o: object = {}) => {
+    const w = wallet({ kind });
+    return { r: await ask(w.core, "bip122_signPsbt", { chain: CHAIN, psbt, ...o }), shown: w.shown };
+  };
+
+  it.each(KINDS)("SECURITY: a signed message is a signed transaction, so a PSBT cannot be used to sign one (%s)", async (kind) => {
+    const me = await coinOf(kind);
+    const message = signInText({ origin: "https://bank.example", blockchain: "Bitcoin", address: me.address, reference: CHAIN.slice(7), challenge: NONCE, issuedAt: new Date().toISOString() });
+    const { r, shown } = await answer(toBase64(toSign(message, me.script).toPSBT()), kind);
+    expect(r.error).toMatchObject({ code: E.bad_params, message: expect.stringContaining("bip122_signMessage") });
+    expect(shown).toEqual([]);
+    // Beside a real coin it is a proof of funds, and refused the same way.
+    const tx = new Transaction({ allowUnknownOutputs: true });
+    tx.addInput({ txid: "aa".repeat(32), index: 0, witnessUtxo: { script: me.script, amount: 60_000n } });
+    tx.addInput({ txid: toSpendId(message, me.script), index: 0, sequence: 0, witnessUtxo: { script: me.script, amount: 0n } });
+    tx.addOutputAddress(SHOP, 59_000n, TEST_NETWORK);
+    expect(code((await answer(toBase64(tx.toPSBT()), kind)).r)).toBe(E.bad_params);
+  });
+
+  it("SECURITY: a signature does not say which network it is for, so one key cannot serve bitcoin and a test network", async () => {
+    expect(() => keySigner(KEY, [BITCOIN, CHAIN])).toThrow(/key of their own/);
+    expect(() => keySigner(KEY, [BITCOIN_SIGNET, CHAIN])).not.toThrow(); // play money on both
+    for (const kind of KINDS) {
+      const one = keySigner(KEY, [CHAIN], kind);
+      const shown: SignView[] = [];
+      const core = createWalletCore({ info: { name: "One key", chains: [BITCOIN, CHAIN] }, ...bitcoinHandlers({ signer: { ...one, chains: [BITCOIN, CHAIN] }, network: network(), review: { ...YES, sign: async (v) => (shown.push(v), true) } }) });
+      const me = await coinOf(kind);
+      const tx = new Transaction();
+      tx.addInput({ txid: "aa".repeat(32), index: 0, witnessUtxo: { script: me.script, amount: 60_000n } }); // a coin that could as well be on the real chain
+      tx.addOutputAddress(SHOP, 59_000n, TEST_NETWORK);
+      for (const [method, params] of [["bip122_signPsbt", { psbt: toBase64(tx.toPSBT()) }], ["bip122_sendTransfer", { recipients: [{ address: SHOP, amount: "5000" }] }]] as const) {
+        expect((await ask(core, method, { chain: CHAIN, ...params })).error, `${kind} ${method}`).toMatchObject({ code: E.unsupported_tx, message: expect.stringMatching(/one key/) });
+      }
+      expect(shown).toEqual([]);
+      // A message says which chain it is for, and the real chain's own transactions are not in question.
+      expect((await ask(core, "bip122_connect", { chain: CHAIN, challenge: NONCE })).error).toBeUndefined();
+      expect((await ask(core, "bip122_sendTransfer", { chain: BITCOIN, recipients: [{ address: "bc1q9vza2e8x573nczrlzms0wvx3gsqjx7vavgkx0l", amount: "5000" }] })).error).toBeUndefined();
+    }
+  });
+
+  it("SECURITY: a script that only reads like somebody's address is shown as the script it is", async () => {
+    const me = await coinOf("segwit");
+    const pub = secp256k1.getPublicKey(bytes("11".repeat(32)));
+    // Each is the real thing with one push written the long way, which turns a payment to a key into one that anybody can take.
+    const lookalikes = [
+      ["004c14", p2wpkh(pub, NETWORK).script, 4], ["514c20", p2tr(pub.subarray(1), undefined, NETWORK).script, 4], ["004c20", p2wsh(p2ms(1, [pub]), NETWORK).script, 4], ["a94c14", p2sh(p2wpkh(pub, NETWORK), NETWORK).script, 4], ["76a94c14", p2pkh(pub, NETWORK).script, 6],
+    ] as const;
+    for (const [head, real, skip] of lookalikes) {
+      expect(scriptAddress(real, BITCOIN)).not.toBeNull();
+      expect(scriptAddress(bytes(head + hex(real).slice(skip)), BITCOIN), head).toBeNull();
+    }
+    const tx = new Transaction({ allowUnknownOutputs: true, disableScriptCheck: true });
+    tx.addInput({ txid: "aa".repeat(32), index: 0, witnessUtxo: { script: me.script, amount: 60_000n } });
+    tx.addOutput({ script: bytes("004c14" + hex(me.script).slice(4)), amount: 59_000n }); // "back to you", if it were read carelessly
+    const { shown } = await answer(toBase64(tx.toPSBT()));
+    expect(shown[0]!.rows.find((r) => r.label === "To")).toMatchObject({ value: expect.stringMatching(/^a script: 004c14/), warn: expect.any(String) });
+    expect(JSON.stringify(shown[0]!.rows)).not.toContain(me.address);
+  });
+
+  it("SECURITY: warns whenever a coin in the transaction is not proven, whoever the site says it belongs to", async () => {
+    const [me, them] = [await coinOf("segwit"), await coinOf("segwit", OTHER_KEY)];
+    const build = (kind: AddressKind, mine: Uint8Array, proven: boolean) => {
+      const tx = new Transaction();
+      const prev = made(them.address)[0]!;
+      tx.addInput({ txid: "aa".repeat(32), index: 0, witnessUtxo: { script: mine, amount: 60_000n } });
+      if (proven) tx.addInput({ txid: prev.coin.txid, index: 0, nonWitnessUtxo: bytes(prev.raw) });
+      else tx.addInput({ txid: "bb".repeat(32), index: 0, witnessUtxo: { script: them.script, amount: 600n } }); // or is it a coin of yours, worth a fortune?
+      tx.addOutputAddress(SHOP, 59_000n, TEST_NETWORK);
+      return toBase64(tx.toPSBT());
+    };
+    const warned = async (kind: AddressKind, proven = false) => (await answer(build(kind, (await coinOf(kind)).script, proven), kind)).shown[0]!.rows.find((r) => r.label === "You spend")!.warn;
+    expect(await warned("segwit")).toMatch(/cannot check/);
+    expect(await warned("nested")).toMatch(/cannot check/);
+    expect(await warned("taproot")).toBeUndefined(); // its signature covers every coin: a lie about one makes it worthless
+    expect(me.address).not.toBe(them.address);
+  });
+
+  it("SECURITY: a server cannot lie about what several coins are worth: the transactions that made them say so", async () => {
+    const pay = async (over: Partial<BitcoinNetwork>, kind: AddressKind = "segwit") => {
+      const w = wallet({ kind, network: network(over) });
+      return { r: await ask(w.core, "bip122_sendTransfer", { chain: CHAIN, recipients: [{ address: SHOP, amount: "90000" }] }), shown: w.shown }; // takes two coins
+    };
+    const address = await addressOf(KEY);
+    const real = made(address);
+    const raws = new Map(real.map(({ coin, raw }) => [coin.txid, raw]));
+    const lying = real.map(({ coin }, i) => (i === 0 ? { ...coin, value: 999_000n } : coin)).slice(0, 2);
+    const transaction = async (_c: string, txid: string) => raws.get(txid)!;
+    expect((await pay({ coins: async () => real.map((c) => c.coin), transaction })).r.error).toBeUndefined();
+    for (const [why, over] of Object.entries({
+      "a coin worth more than it says": { coins: async () => [{ ...real[0]!.coin, value: 45_000n }, { ...real[1]!.coin, value: 60_000n }], transaction },
+      "another transaction": { coins: async () => real.map((c) => c.coin), transaction: async () => real[2]!.raw },
+      "no transaction": { coins: async () => real.map((c) => c.coin), transaction: async () => "" },
+      "a server that is down": { coins: async () => real.map((c) => c.coin), transaction: async () => { throw new Error("502"); } },
+    })) {
+      const { r, shown } = await pay(over);
+      expect(code(r), why).toBe(E.internal);
+      expect(shown[0]!.rows[0]!.label, why).toBe("Problem");
+    }
+    // One coin needs no proof: a wrong amount only makes its own signature worthless. Nor does taproot.
+    const asked: string[] = [];
+    const listen = { transaction: async (_c: string, txid: string) => (asked.push(txid), raws.get(txid) ?? "") };
+    await pay({ coins: async () => [lying[0]!], ...listen });
+    await pay(listen, "taproot");
+    expect(asked).toEqual([]);
+  });
+
+  it("SECURITY: a PSBT has to come back as it was, signatures apart: the next person to sign goes by what it says", async () => {
+    const [me, them] = [await coinOf("segwit"), await coinOf("segwit", OTHER_KEY)];
+    const tx = new Transaction();
+    tx.addInput({ txid: "aa".repeat(32), index: 0, witnessUtxo: { script: me.script, amount: 50_000n } });
+    tx.addInput({ txid: "bb".repeat(32), index: 0, witnessUtxo: { script: them.script, amount: 100_000_000n } });
+    tx.addOutputAddress(SHOP, 100_040_000n, TEST_NETWORK);
+    const asked = toBase64(tx.toPSBT());
+    const honest = (await answer(asked)).r.result as BitcoinPsbtResult;
+    const check = (psbt: string, request = asked, account: string | undefined = me.address) => checkSignedPsbt(request, { psbt }, { chain: CHAIN, ...(account ? { account } : {}) });
+    expect(check(honest.psbt)).toEqual({ ok: true });
+    const bent = (edit: (t: Transaction) => void, psbt = honest.psbt) => {
+      const t = readPsbt(psbt)!;
+      edit(t);
+      return toBase64(t.toPSBT());
+    };
+    expect(check(bent((t) => t.updateInput(1, { sighashType: SigHash.NONE_ANYONECANPAY }, true)))).toMatchObject({ ok: false, reason: expect.stringContaining("input 1") }); // asks them to sign anything at all
+    expect(check(bent((t) => t.updateInput(1, { witnessUtxo: { script: them.script, amount: 1_000n } }, true)))).toMatchObject({ ok: false, reason: expect.stringContaining("input 1") }); // what their coin is worth
+    const theirs = createWalletCore({ info: { name: "Other", chains: [CHAIN] }, ...bitcoinHandlers({ signer: keySigner(OTHER_KEY, [CHAIN]), review: YES }) });
+    const half = (await ask(theirs, "bip122_signPsbt", { chain: CHAIN, psbt: asked })).result.psbt as string;
+    expect(check(honest.psbt, half)).toMatchObject({ ok: false, reason: expect.stringContaining("input 1") }); // their signature, dropped on the way
+    expect(check((await answer(half)).r.result.psbt, half)).toEqual({ ok: true });
+    // With nobody named, something still has to be signed, and signed well.
+    expect(checkSignedPsbt(asked, { psbt: asked }, { chain: CHAIN })).toMatchObject({ ok: false, reason: "the wallet signed nothing" });
+    expect(checkSignedPsbt(asked, honest, { chain: CHAIN })).toEqual({ ok: true });
+    const wrong = bent((t) => t.updateInput(0, { partialSig: [[secp256k1.getPublicKey(bytes(KEY)), Uint8Array.of(...readPsbt(half)!.getInput(1).partialSig![0]![1])]] }, true), asked);
+    expect(checkSignedPsbt(asked, { psbt: wrong }, { chain: CHAIN })).toMatchObject({ ok: false, reason: expect.stringContaining("input 0 is not signed") });
+  });
+
+  it.each(KINDS)("a finished transaction has to be signed, not only to look it (%s)", async (kind) => {
+    const me = await coinOf(kind);
+    const tx = new Transaction();
+    tx.addInput({ txid: "aa".repeat(32), index: 0, witnessUtxo: { script: me.script, amount: 60_000n } });
+    tx.addOutputAddress(SHOP, 59_000n, TEST_NETWORK);
+    const asked = toBase64(tx.toPSBT());
+    const good = (await answer(asked, kind)).r.result as BitcoinPsbtResult;
+    const raw = RawTx.decode(bytes(good.tx!));
+    raw.witnesses = [[Uint8Array.of(1)]];
+    const junk = hex(RawTx.encode(raw));
+    for (const account of [me.address, undefined]) {
+      const o = { chain: CHAIN, ...(account ? { account } : {}) };
+      expect(checkSignedPsbt(asked, good, o)).toEqual({ ok: true });
+      expect(checkSignedPsbt(asked, { ...good, tx: junk }, o)).toMatchObject({ ok: false, reason: expect.stringContaining("finished transaction") });
+    }
+  });
+
+  it("reads the signatures of 1... accounts in a PSBT, and says so when it cannot read a coin", () => {
+    const pub = secp256k1.getPublicKey(bytes(KEY));
+    const old = p2pkh(pub, TEST_NETWORK);
+    const build = (script: Uint8Array) => {
+      const prev = new Transaction({ allowUnknownOutputs: true });
+      prev.addInput({ txid: "ee".repeat(32), index: 0, witnessUtxo: { script: p2wpkh(pub, TEST_NETWORK).script, amount: 110_000n } });
+      prev.addOutput({ script, amount: 100_000n });
+      const tx = new Transaction();
+      tx.addInput({ txid: prev.id, index: 0, nonWitnessUtxo: prev.unsignedTx });
+      tx.addOutputAddress(SHOP, 99_000n, TEST_NETWORK);
+      return tx;
+    };
+    const tx = build(old.script);
+    const asked = toBase64(tx.toPSBT());
+    tx.signIdx(bytes(KEY), 0);
+    const psbt = toBase64(tx.toPSBT());
+    tx.finalize();
+    expect(checkSignedPsbt(asked, { psbt, tx: tx.hex, txid: tx.id }, { chain: CHAIN, account: old.address! })).toEqual({ ok: true });
+    expect(checkSignedPsbt(asked, { psbt: asked }, { chain: CHAIN, account: old.address! })).toMatchObject({ ok: false, reason: "input 0 is not signed by this account" });
+    const multi = p2wsh(p2ms(1, [pub]), TEST_NETWORK);
+    const other = toBase64(build(multi.script).toPSBT());
+    expect(checkSignedPsbt(other, { psbt: other }, { chain: CHAIN, account: multi.address! })).toMatchObject({ ok: false, reason: "input 0 is of a kind this check cannot read" });
+  });
+
+  it("accepts the short form of signature that wallets made for 3... addresses until 2026", () => {
+    const published = "AkgwRQIhAMd2wZSY3x0V9Kr/NClochoTXcgDaGl3OObOR17yx3QQAiBVWxqNSS+CKen7bmJTG6YfJjsggQ4Fa2RHKgBKrdQQ+gEhAxa5UDdQCHSQHfKQv14ybcYm1C9y6b12xAuukWzSnS+w"; // in wallet libraries' own tests
+    expect(verifyMessage("3HSVzEhCFuH9Z3wvoWTexy7BMVVp3PjS6f", "Hello World", published, { chain: BITCOIN })).toEqual({ ok: true });
+    expect(verifyMessage("3HSVzEhCFuH9Z3wvoWTexy7BMVVp3PjS6f", "Hello world", published, { chain: BITCOIN }).ok).toBe(false);
+    const another = p2sh(p2wpkh(secp256k1.getPublicKey(bytes(KEY)), NETWORK), NETWORK).address!;
+    expect(verifyMessage(another, "Hello World", published, { chain: BITCOIN }).ok).toBe(false); // the key has to be the address's
+  });
+
+  it("gives change back when it is worth having, and pays what nodes pass on", async () => {
+    const pay = async (value: bigint, address: string, amount: bigint) => {
+      const coin = made(await addressOf(KEY), [value])[0]!;
+      const r = await ask(wallet({ network: network({ feeRate: async () => 1, coins: async () => [coin.coin] }) }).core, "bip122_sendTransfer", { chain: CHAIN, recipients: [{ address, amount: String(amount) }] });
+      return r.error ? r.error.code : Transaction.fromRaw(bytes(r.result.tx)).outputsLength;
+    };
+    expect(await pay(100_000n + 141n + 1_000n, SHOP, 100_000n)).toBe(2); // 1,000 satoshis of change are the user's
+    expect(await pay(100_000n + 141n + 300n, SHOP, 100_000n)).toBe(1);
+    const pub = secp256k1.getPublicKey(bytes("11".repeat(32)));
+    for (const [address, least] of [[SHOP, 294n], [p2tr(pub.subarray(1), undefined, TEST_NETWORK).address!, 330n], [p2pkh(pub, TEST_NETWORK).address!, 546n], [p2sh(p2wpkh(pub, TEST_NETWORK), TEST_NETWORK).address!, 540n]] as const) {
+      expect(await pay(100_000n, address, least), address).toBe(2);
+      expect(await pay(100_000n, address, least - 1n), address).toBe(E.unsupported_tx);
+    }
+  });
+
+  it("passes on what it does not understand (BIP-174's own example), and closes a version 2 PSBT it has signed (BIP-370)", async () => {
+    const [one, two, both] = [
+      "cHNidP8BAD8CAAAAAf//////////////////////////////////////////AAAAAAD/////AQAAAAAAAAAAA2oBAAAAAAAK8AECAwQFBgcICQ8BAgMEBQYHCAkKCwwNDg8ACvABAgMEBQYHCAkPAQIDBAUGBwgJCgsMDQ4PAArwAQIDBAUGBwgJDwECAwQFBgcICQoLDA0ODwA=",
+      "cHNidP8BAD8CAAAAAf//////////////////////////////////////////AAAAAAD/////AQAAAAAAAAAAA2oBAAAAAAAK8AECAwQFBgcIEA8BAgMEBQYHCAkKCwwNDg8ACvABAgMEBQYHCBAPAQIDBAUGBwgJCgsMDQ4PAArwAQIDBAUGBwgQDwECAwQFBgcICQoLDA0ODwA=",
+      "cHNidP8BAD8CAAAAAf//////////////////////////////////////////AAAAAAD/////AQAAAAAAAAAAA2oBAAAAAAAK8AECAwQFBgcICQ8BAgMEBQYHCAkKCwwNDg8K8AECAwQFBgcIEA8BAgMEBQYHCAkKCwwNDg8ACvABAgMEBQYHCAkPAQIDBAUGBwgJCgsMDQ4PCvABAgMEBQYHCBAPAQIDBAUGBwgJCgsMDQ4PAArwAQIDBAUGBwgJDwECAwQFBgcICQoLDA0ODwrwAQIDBAUGBwgQDwECAwQFBgcICQoLDA0ODwA=",
+    ] as const;
+    expect(combinePsbts([one, two])).toBe(both);
+
+    const me = await coinOf("segwit");
+    const tx = new Transaction({ PSBTVersion: 2 });
+    tx.addInput({ txid: "aa".repeat(32), index: 0, witnessUtxo: { script: me.script, amount: 60_000n } });
+    tx.addOutputAddress(SHOP, 59_000n, TEST_NETWORK);
+    const maps = psbtMaps(tx.toPSBT())!;
+    maps[0]!.set("06", "03"); // inputs and outputs may still be added...
+    maps[1]!.set("fc056f7264657200", "34373131"); // ...and somebody's own record
+    const asked = toBase64(psbtBytes(maps));
+    const { r } = await answer(asked);
+    const back = psbtMaps(fromBase64(r.result.psbt)!)!;
+    expect(back[0]!.get("06")).toBe("00");
+    expect(back[1]!.get("fc056f7264657200")).toBe("34373131");
+    expect(checkSignedPsbt(asked, r.result, { chain: CHAIN, account: me.address })).toEqual({ ok: true });
+  });
+
+  it("reads and writes a PSBT's records without changing one, and nothing else as a PSBT", async () => {
+    const me = await coinOf("segwit");
+    const tx = new Transaction();
+    tx.addInput({ txid: "aa".repeat(32), index: 0, witnessUtxo: { script: me.script, amount: 60_000n } });
+    tx.addOutputAddress(SHOP, 59_000n, TEST_NETWORK);
+    const b = tx.toPSBT();
+    expect(psbtMaps(b)!.length).toBe(3);
+    expect(psbtBytes(psbtMaps(b)!)).toEqual(b);
+    const big = [new Map([["01", "ab".repeat(70_000)], ["02", "cd".repeat(300)]])];
+    expect(psbtMaps(psbtBytes(big))).toEqual(big); // lengths of three and five bytes
+    for (const bad of [new Uint8Array(), b.slice(1), b.slice(0, -2), b.slice(0, 20), Uint8Array.of(...b.slice(0, 5), 1), Uint8Array.of(...b.slice(0, 5), 1, 1, 0, 1, 1, 0, 0), Uint8Array.of(...b.slice(0, 5), 255, 1)]) expect(psbtMaps(bad)).toBeNull();
+  });
 });
