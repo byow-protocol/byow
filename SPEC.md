@@ -151,7 +151,7 @@ interface Manifest {
   icon?: string;         // data:image/(png|jpeg|webp);base64,... only, <= 48 KiB. Anything else is dropped.
   description?: string;  // <= 200 chars after sanitising
   versions: string[];    // 1-8 protocol versions like "0.2"
-  chains: string[];      // CAIP-2, <= 32
+  chains: string[];      // CAIP-2, <= 256
   methods: string[];     // <= 64, includes "byow_info"
   transactions?: { [family: string]: "*" | string[] };   // what it will sign, per chain family
 }
@@ -159,8 +159,8 @@ interface Manifest {
 
 `transactions` is how a wallet says up front what it signs: `{ "xrpl": ["Payment", "TrustSet"] }`, or
 `{ "xrpl": "*" }` for anything. The names are the family's own: transaction types on the XRP Ledger, operations on
-Stellar (`payment`, `changeTrust`). EVM chains and Bitcoin have no such types, so there it is `"*"`. A site reads it to disable an action instead of failing when the user tries
-it. Absent means unknown, and the site finds out by asking.
+Stellar (`payment`, `changeTrust`). EVM chains and Bitcoin have no such types, so there it is `"*"`. A site reads it to
+disable an action instead of failing when the user tries it. Absent means unknown, and the site finds out by asking.
 
 The site MUST parse the manifest strictly (types, lengths, regexes), strip control, zero-width and bidi
 characters from text, drop an out-of-spec `icon` or `transactions` rather than use it, and reject the whole

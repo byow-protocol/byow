@@ -86,7 +86,7 @@ describe("byow_info", () => {
       { name: "W", chains: ["not-caip"] },
       { name: "W", chains: ["XRPL:1"] },
       { name: "W", chains: "test:1" as unknown as string[] },
-      { name: "W", chains: Array.from({ length: 33 }, (_, i) => `test:${i}`) },
+      { name: "W", chains: Array.from({ length: 257 }, (_, i) => `test:${i}`) },
     ]) {
       expect(() => createWalletCore({ info, handlers: h }), JSON.stringify(info)).toThrow();
     }

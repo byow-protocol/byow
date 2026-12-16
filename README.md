@@ -112,7 +112,7 @@ handlers) and `/signer` (signers that keep a key in memory, for demos and tests)
 
 **Which profile in the page?** The server's check is the one that counts. The checking profiles (`evmVerified()` and the rest) also
 catch a lying wallet in the page, before your code sees its answer. They cost something to download: about 30 KB gzipped for
-EVM or Stellar, 60 for Bitcoin, and 200 for the XRP Ledger, which brings xrpl.js. The plain ones (`xrpl`, `evm`, `stellar`,
+EVM or Stellar, 60 for Bitcoin, and 190 for the XRP Ledger, which brings xrpl.js. The plain ones (`xrpl`, `evm`, `stellar`,
 `bitcoin`, from the path without `/verify`) only read answers. The SDK by itself is 5.
 
 EVM has two more parts:

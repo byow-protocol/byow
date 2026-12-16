@@ -312,6 +312,9 @@ function parseTransactions(x: unknown): Manifest["transactions"] | undefined {
   return out;
 }
 
+/** More than any wallet has needed so far. One for EVM chains easily lists dozens. */
+const MAX_CHAINS = 256;
+
 /** Strict parse of an untrusted manifest. Throws invalid_response; never returns partial data. */
 export function parseManifest(x: unknown): Manifest {
   const fail = (why: string): never => {
@@ -321,7 +324,7 @@ export function parseManifest(x: unknown): Manifest {
   const name = typeof x.name === "string" ? safeText(x.name, 64) : "";
   if (!name) fail("name is missing or empty");
   const chains = x.chains;
-  if (!Array.isArray(chains) || chains.length > 32 || !chains.every(isChainId)) return fail("chains must be up to 32 CAIP-2 ids");
+  if (!Array.isArray(chains) || chains.length > MAX_CHAINS || !chains.every(isChainId)) return fail(`chains must be up to ${MAX_CHAINS} CAIP-2 ids`);
   const methods = x.methods;
   if (!Array.isArray(methods) || methods.length > 64 || !methods.every((m) => typeof m === "string" && METHOD_RE.test(m))) {
     return fail("methods must be up to 64 method names");

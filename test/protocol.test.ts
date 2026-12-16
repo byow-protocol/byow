@@ -198,7 +198,9 @@ describe("parseManifest", () => {
     expect(parseManifest({ ...good, icon: png(48 * 1024) }).icon).toBeUndefined(); // too big: dropped, not fatal
     expect(parseManifest({ ...good, description: "d".repeat(500) }).description).toHaveLength(200);
     expect(parseManifest({ ...good, name: "n".repeat(100) }).name).toHaveLength(64);
-    expect(() => parseManifest({ ...good, chains: Array.from({ length: 33 }, (_, i) => `xrpl:${i}`) })).toThrow(ByowError);
+    const many = (length: number) => ({ ...good, chains: Array.from({ length }, (_, i) => `eip155:${i + 1}`) });
+    expect(parseManifest(many(256)).chains).toHaveLength(256); // a wallet for EVM chains has dozens
+    expect(() => parseManifest(many(257))).toThrow(ByowError);
     expect(() => parseManifest({ ...good, methods: Array.from({ length: 65 }, (_, i) => `m${i}`) })).toThrow(ByowError);
     expect(() => parseManifest({ ...good, versions: Array(9).fill("0.2") })).toThrow(ByowError);
     expect(() => parseManifest({ ...good, versions: ["v0.2"] })).toThrow(ByowError);
