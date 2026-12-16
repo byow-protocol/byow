@@ -66,7 +66,7 @@ export const RULES: readonly Rule[] = [
     id: "P.coop",
     group: "preflight",
     label: "COOP leaves window.opener alone",
-    why: "COOP same-origin severs window.opener, so the site that opened the wallet can never reach it. A redirect on the way counts.",
+    why: "On the wallet's page any Cross-Origin-Opener-Policy but unsafe-none severs window.opener, same-origin-allow-popups included, so the site that opened the wallet can never reach it. A redirect on the way counts.",
     fix: "Send Cross-Origin-Opener-Policy: unsafe-none (or nothing) on the wallet page and on any redirect to it. A host that sets COOP site-wide needs an exception for these paths.",
     spec: "76-headers",
   },

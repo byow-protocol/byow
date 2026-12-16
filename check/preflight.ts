@@ -145,15 +145,12 @@ export async function preflight(target: URL, opts: { fetch?: Fetch; timeoutMs?: 
     ),
   );
 
-  // P.coop: any hop. SPEC 7.6 forbids "same-origin"; "same-origin-allow-popups" is not forbidden there and is not measured.
+  // P.coop: any hop. Anything but unsafe-none cuts a wallet off from the site that opened it: measured (experiments/opener).
   const sent = out.hops.map((h) => ({ ...h, token: coopToken(h.coop) })).filter((h) => h.token !== null);
-  const severs = sent.find((h) => h.token === "same-origin");
-  const softer = sent.find((h) => h.token === "same-origin-allow-popups" || h.token === "noopener-allow-popups");
+  const severs = sent.find((h) => ["same-origin", "same-origin-allow-popups", "noopener-allow-popups"].includes(h.token!));
   if (severs) {
     out.results.push(result("P.coop", "fail", `Cross-Origin-Opener-Policy: ${severs.coop} on ${severs.url}${severs.url === last.url ? "" : " (a redirect on the way)"}`));
     out.stop = "coop";
-  } else if (softer) {
-    out.results.push(result("P.coop", "warn", `Cross-Origin-Opener-Policy: ${softer.coop}. SPEC 7.6 forbids only same-origin, and this value is unmeasured: if byow_ready never arrives, send unsafe-none`));
   } else {
     out.results.push(result("P.coop", "pass", sent.length ? `Cross-Origin-Opener-Policy: ${sent[sent.length - 1]!.coop}` : "no Cross-Origin-Opener-Policy sent"));
   }

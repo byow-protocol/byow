@@ -14,8 +14,17 @@ function makeFrame() {
 makeFrame();
 
 const H = (window.H = {
-  msgs: [], winName: "byow-check-" + Math.random().toString(36).slice(2, 10),
+  msgs: [], winName: "",
   win: null, walletOrigin: null, relayResult: null,
+  // Every check gets a window of its own, and the one before it is gone: a page that is still loading, or on its way out, must not be
+  // taken for the next one. The origin-lock check also leaves the opener iframe somewhere else.
+  fresh() {
+    H.win?.close();
+    H.win = null;
+    H.winName = "byow-check-" + Math.random().toString(36).slice(2, 10);
+    makeFrame();
+    H.listening = false;
+  },
   open(url) {
     const via = frame.contentWindow;
     H.win = via.open(url, H.winName, "popup=yes,width=440,height=760");
@@ -56,8 +65,6 @@ const H = (window.H = {
     });
   },
   navigateOpener(url) { frame.contentWindow.location = url; },
-  // The origin-lock check navigates the opener iframe away; give later checks a fresh one (before their click).
-  resetFrame() { makeFrame(); H.listening = false; },
 });
 window.addEventListener("message", (e) => { if (e.data && e.data.relay) H.relayResult = e.data; });
 document.getElementById("open").onclick = () => { window.__opened = H.open(window.__want); };

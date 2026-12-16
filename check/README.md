@@ -13,7 +13,7 @@ npx byow-check@next wallet.example --manual                     # level 2 with a
 ```
 
 It checks, in this order, with no browser: the URL is one a site may open, the page loads, and it does not send
-`Cross-Origin-Opener-Policy: same-origin` (which cuts the window a site talks through). Then it opens the
+a `Cross-Origin-Opener-Policy` other than `unsafe-none` (which cuts the window a site talks through). Then it opens the
 wallet and runs level 0 (handshake and messages), level 1 (safety before any UI) and, if you ask, level 2
 (rejecting, approving to get a sign-in proof that verifies, and approving a signature for every method that signs, judged
 the way a site would). Nothing that level 2 has approved can do anything on any chain. A rule about connecting or signing is asked once for
@@ -35,7 +35,7 @@ of [SPEC.md](https://github.com/byow-protocol/byow/blob/main/SPEC.md) that says 
 | Exit code | Meaning |
 |---|---|
 | 0 | Every check that ran passed. |
-| 1 | A check failed, or the wallet page sends `COOP: same-origin`. |
+| 1 | A check failed, or the wallet page sends a `Cross-Origin-Opener-Policy` that cuts it off. |
 | 2 | Usage error. |
 | 3 | The wallet URL was refused (not https, or has credentials) or could not be reached. |
 | 4 | A browser is not installed. The message prints the exact install command. |

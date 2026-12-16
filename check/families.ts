@@ -10,9 +10,9 @@ import { evmVerified, verifySignIn as verifyEvm } from "../src/evm/verify.js";
 import type { Profile } from "../src/protocol.js";
 import { signInText } from "../src/signin.js";
 import { STELLAR_CONNECT, STELLAR_SIGN, STELLAR_SIGN_MESSAGE, buildPayment } from "../src/stellar/profile.js";
-import { stellarVerified, verifySignIn as verifyStellar } from "../src/stellar/verify.js";
+import { horizon, keyMayActForAccount as mayActOnStellar, stellarVerified, verifySignIn as verifyStellar } from "../src/stellar/verify.js";
 import { XRPL_CONNECT, XRPL_SIGN } from "../src/xrpl/profile.js";
-import { verifySignIn as verifyXrpl, xrplVerified } from "../src/xrpl/verify.js";
+import { keyMayActForAccount, ledger, verifySignIn as verifyXrpl, xrplVerified } from "../src/xrpl/verify.js";
 
 type Params = Record<string, unknown>;
 interface Ask {
@@ -69,6 +69,16 @@ const STELLAR_ADDRESS = "GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSG
 const BITCOIN_ADDRESS: Record<string, string> = { bc: "bc1q9vza2e8x573nczrlzms0wvx3gsqjx7vavgkx0l", tb: "tb1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3q0sl5k7", bcrt: "bcrt1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qzf4jry" };
 const bitcoinAddress = (chain: string): string => BITCOIN_ADDRESS[BITCOIN_CHAINS[chain]?.network.bech32 ?? "bc"]!;
 
+/** The ledger's word on a key that is not the account's own. */
+async function vouched(ask: () => Promise<boolean>, address: string): Promise<{ address: string } | { reason: string }> {
+  const other = "the proof is signed by a key that is not this account's own, and the ledger";
+  try {
+    return (await ask()) ? { address } : { reason: `${other} does not let that key act for it` };
+  } catch (e) {
+    return { reason: `${other} could not be asked about it: ${(e as Error).message}` };
+  }
+}
+
 /** `{ message, signature }` families all answer { address, proof }. */
 const textProof = (check: (proof: unknown, want: Proven) => Promise<{ ok: true; address: string } | { ok: false; reason: string }> | { ok: true; address: string } | { ok: false; reason: string }): Family["verify"] => async (result, want) => {
   if (typeof result?.address !== "string") return { reason: "the result has no address" };
@@ -107,10 +117,12 @@ export const FAMILIES: readonly Family[] = [
       const { address, publicKey, proof } = result ?? {};
       if (typeof address !== "string" || typeof publicKey !== "string") return { reason: "the result has no address and publicKey" };
       if (typeof proof !== "string") return { reason: "a challenge was sent but no proof came back" };
-      // A wallet may sign with an account's regular key. Whether it may is the ledger's to say, and not what is being checked here.
       const v = verifyXrpl(proof, { ...want, allowOtherKeys: true });
       if (!v.ok) return { reason: `the proof does not verify for ${want.origin}, this chain and challenge: ${v.reason}` };
-      return v.address === address && v.publicKey === publicKey.toUpperCase() ? { address } : { reason: "the proof is for a different account or key than the result names" };
+      if (v.address !== address || v.publicKey !== publicKey.toUpperCase()) return { reason: "the proof is for a different account or key than the result names" };
+      if (v.masterKey) return { address };
+      // Any key can name any account. A wallet that signs with an account's regular key is right only if the ledger says so.
+      return vouched(() => ledger().accountRoot(address, want.chain).then((root) => keyMayActForAccount(address, v.publicKey, root)), address);
     },
   },
   {
@@ -149,7 +161,12 @@ export const FAMILIES: readonly Family[] = [
       ...stellarVerified({ origin }),
       parseResult: (method, result, params) => stellarVerified({ origin, account: (address) => ({ account_id: address, signers: [{ key: String((result as { signer?: unknown } | null)?.signer ?? address), weight: 1 }], thresholds: { med_threshold: 1 } }) }).parseResult(method, result, params),
     }),
-    verify: textProof((proof, want) => verifyStellar(proof, { ...want, allowOtherKeys: true })),
+    async verify(result, want) {
+      const r = await textProof((proof, w) => verifyStellar(proof, { ...w, allowOtherKeys: true }))(result, want);
+      const signer = result?.proof?.signer;
+      if ("reason" in r || signer === undefined || signer === r.address) return r;
+      return vouched(() => horizon().account(r.address, want.chain).then((account) => mayActOnStellar(r.address, signer, account)), r.address);
+    },
   },
   {
     family: "bip122",

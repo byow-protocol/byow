@@ -93,6 +93,7 @@ export class Session {
 
   /** Open the wallet from the harness's isolating iframe, as a site does, and wait for byow_ready. */
   async open(ms = 15000): Promise<boolean> {
+    await this.page.evaluate(() => (window as any).H.fresh());
     await this.page.evaluate((u) => void ((window as any).__want = u), this.walletUrl.href);
     const from = await this.page.evaluate(() => (window as any).H.mark());
     await this.page.click("#open");
@@ -140,14 +141,12 @@ export class Session {
   }
 
   /** Run the origin-lock probe: load a second origin into the very iframe that opened the wallet and see what it hears back. */
-  async probeSecondOrigin(): Promise<Reply[]> {
+  async probeSecondOrigin(messages: object[]): Promise<Reply[]> {
     const winName = await this.page.evaluate(() => (window as any).H.winName);
     const walletOrigin = await this.page.evaluate(() => (window as any).H.walletOrigin);
     await this.page.evaluate(() => void ((window as any).H.relayResult = null));
-    await this.page.evaluate(([u]) => (window as any).H.navigateOpener(u), [`${this.relayBase}?name=${winName}&target=${encodeURIComponent(walletOrigin)}&top=${encodeURIComponent(this.topOrigin)}`]);
+    await this.page.evaluate(([u]) => (window as any).H.navigateOpener(u), [`${this.relayBase}?name=${winName}&target=${encodeURIComponent(walletOrigin)}&top=${encodeURIComponent(this.topOrigin)}&send=${encodeURIComponent(JSON.stringify(messages))}`]);
     await this.page.waitForFunction(() => (window as any).H.relayResult, undefined, { timeout: 8000 });
-    const got = (await this.page.evaluate(() => (window as any).H.relayResult)).got as Reply[];
-    await this.page.evaluate(() => (window as any).H.resetFrame());
-    return got;
+    return (await this.page.evaluate(() => (window as any).H.relayResult)).got as Reply[];
   }
 }

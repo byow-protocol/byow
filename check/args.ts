@@ -59,7 +59,7 @@ Levels
 
 Exit codes
   0  every check that ran passed
-  1  a check failed (or the wallet page sends COOP: same-origin)
+  1  a check failed (or the wallet page sends a COOP that cuts it off)
   2  usage error
   3  the wallet URL was refused or could not be reached
   4  a browser is not installed (the message says how to install it)

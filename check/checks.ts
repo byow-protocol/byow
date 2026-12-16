@@ -1,7 +1,7 @@
 // The checks themselves. Each one is an id from rules.ts and a function that drives the wallet and says what it saw.
 // A check may share the strict parsers in src/protocol.ts and the verifier, and never the site SDK: if it did,
 // a bug in the SDK would pass its own check.
-import { WIRE_ERRORS, chainFamily, hasUnsafeText, parseManifest, type Manifest, type WireErrorCode } from "../src/protocol.js";
+import { WIRE_ERRORS, chainFamily, hasUnsafeText, parseManifest, parseMessage, type Manifest, type WireErrorCode } from "../src/protocol.js";
 import { FAMILIES, PAY, type Family } from "./families.js";
 import { result, ruleFor, type Group, type Result, type Status } from "./rules.js";
 import type { Session } from "./session.js";
@@ -42,6 +42,8 @@ const nameOf = new Map<number, string>(Object.entries(WIRE_ERRORS).map(([n, c]) 
 const errCode = (res: any): string => {
   if (!res) return "(no response)";
   if (res.jsonrpc !== "2.0") return "(not JSON-RPC 2.0)";
+  const read = parseMessage(res); // as a site reads it: a result beside an error, say, is neither
+  if (read.kind === "malformed") return `(not a message a site would read: ${read.why})`;
   if ("error" in res) return typeof res.error?.code === "number" ? nameOf.get(res.error.code) ?? `unknown code ${res.error.code}` : `non-integer code ${JSON.stringify(res.error?.code)}`;
   return "result" in res ? "(ok)" : "(neither result nor error)";
 };
@@ -117,6 +119,7 @@ const CHECKS: Check[] = [
         return ["fail", "no byow_ready within 15 s. The page loaded, so it may not be a BYOW wallet, or its script failed"];
       }
       const m = await c.s.wait({ ready: true }, 100);
+      if (parseMessage(m?.data).kind !== "ready") return ["fail", "byow_ready is malformed, so a site would not hear it: { jsonrpc, method, params: { versions } }"];
       const versions = m?.data.params?.versions;
       if (!Array.isArray(versions) || !versions.includes("0.2")) return ["fail", `versions ${JSON.stringify(versions)} lacks 0.2`];
       const expected = c.s.walletUrl.origin;
@@ -212,9 +215,17 @@ const CHECKS: Check[] = [
       if (!(await c.s.open())) return NEVER_READY;
       await c.s.send(request("first", "byow_info"));
       if (!(await c.s.wait({ id: "first" }, 2500))) return ["fail", "did not answer the first request"];
-      const got = await c.s.probeSecondOrigin();
+      const f = connectOnce(c);
+      const ask = f ? [request("intruder2", f.connect, { chain: f.chain })] : [];
+      const got = await c.s.probeSecondOrigin([request("intruder", "byow_info", {}), ...ask]);
       const leaked = got.filter((g) => g.data?.jsonrpc === "2.0" && ("result" in g.data || "error" in g.data));
-      return leaked.length ? ["fail", `answered a request from a second origin (${leaked[0]!.origin})`] : ["pass", "the second origin got no response"];
+      if (leaked.length) return ["fail", `answered a request from a second origin (${leaked[0]!.origin})`];
+      if (f) {
+        // It may have stayed silent and still have put the stranger's request in front of the user, under the first site's name.
+        await c.s.send(request("own", f.connect, { chain: f.chain }));
+        if (errCode((await c.s.wait({ id: "own" }, 1200))?.data) === "busy") return ["fail", "took a request from a second origin: it is busy with one that the first never made"];
+      }
+      return ["pass", "the second origin got no response, and no attention"];
     },
   },
   {
@@ -235,7 +246,8 @@ const CHECKS: Check[] = [
       eachConnect(c, async (f) => {
         const { ready, res } = await c.s.ask("a1", f.connect, { chain: f.chain, challenge: "conformanceCheck1" }, 2500);
         if (!ready) return NEVER_READY;
-        return res ? ["fail", `answered without anyone approving: ${errCode(res)}`] : ["pass", "still waiting after 2.5 s"];
+        // An error shares nothing: a wallet with no account yet has nothing else to say.
+        return errCode(res) === "(ok)" ? ["fail", "answered without anyone approving: (ok)"] : ["pass", res ? `shared nothing (${errCode(res)})` : "still waiting after 2.5 s"];
       }),
   },
   {
