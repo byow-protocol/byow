@@ -90,10 +90,10 @@ export const RULES: readonly Rule[] = [
   {
     id: "L0.connect-offered",
     group: "L0",
-    label: "Offers xrpl_connect and a chain",
-    why: "xrpl_connect is how a site learns the account and gets a sign-in proof. The checks below need it.",
-    fix: "List xrpl_connect in methods, and at least one xrpl:<id> chain in chains.",
-    spec: "51-xrpl_connect",
+    label: "Offers a connect method and its chain",
+    why: "Connecting is how a site learns the account and gets a sign-in proof. The checks below need it.",
+    fix: "List a connect method (xrpl_connect, eip155_connect, stellar_connect, bip122_connect) in methods, and at least one chain of that family in chains.",
+    spec: "5-chain-families-built",
   },
   {
     id: "L0.unknown-method",
@@ -181,13 +181,13 @@ export const RULES: readonly Rule[] = [
     group: "L1",
     label: "Unlisted chain refused before UI",
     why: "A signing request for a chain the wallet never listed must be refused before the user sees it.",
-    fix: "Check params.chain for xrpl_signTransaction too, and answer 4300 (unsupported_chain).",
+    fix: "Check params.chain for every method that signs too, and answer 4300 (unsupported_chain).",
     spec: REQUIREMENTS,
   },
   {
     id: "L1.no-auto-approve",
     group: "L1",
-    label: "xrpl_connect waits for the user",
+    label: "Connecting waits for the user",
     why: "A wallet that answers without the user acting hands its account and a sign-in proof to any page.",
     fix: "Await the user's decision before answering any request that shows UI.",
     spec: REQUIREMENTS,
@@ -224,6 +224,14 @@ export const RULES: readonly Rule[] = [
     fix: "Refuse, before any UI, a signing request with a byow/sign-in memo: -32602 (bad_params).",
     spec: SIGN_IN,
   },
+  {
+    id: "L1.sign-in-text-refused",
+    group: "L1",
+    label: "A sign-in to another site is not signed",
+    why: "A sign-in on EVM chains, Stellar and Bitcoin is a signed message. A site that could have one signed for another site could log in there as the user.",
+    fix: "Refuse, before any UI, a message that signs the user in to any origin but the asking one: -32602 (bad_params). assertOwnSignIn does this.",
+    spec: "57-sign-in-as-text-built",
+  },
 
   {
     id: "L2.reject",
@@ -238,8 +246,8 @@ export const RULES: readonly Rule[] = [
     group: "L2",
     label: "Approving gives a proof that verifies",
     why: "This is the whole of login: a site believes an address only if the proof verifies for its origin and nonce.",
-    fix: "Return { address, publicKey, proof }: the signed sign-in transaction (SPEC 5.2), written with the origin the wallet saw.",
-    spec: SIGN_IN,
+    fix: "Return the address and its proof: the signed sign-in transaction on the XRP Ledger (SPEC 5.2), the signed sign-in text elsewhere (SPEC 5.7), written with the origin the wallet saw.",
+    spec: "5-chain-families-built",
   },
 ];
 

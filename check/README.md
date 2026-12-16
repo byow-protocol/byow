@@ -1,7 +1,8 @@
 # byow-check
 
 Does this wallet speak [BYOW](https://github.com/byow-protocol/byow)? `byow-check` runs a wallet in a real
-browser against the spec's raw protocol and says, rule by rule, what passes and what does not. Pre-release.
+browser against the spec's raw protocol and says, rule by rule, what passes and what does not: the XRP Ledger, EVM chains,
+Stellar and Bitcoin, whichever the wallet offers. Pre-release.
 
 ```bash
 npx byow-check@next <wallet-url> [flags]
@@ -14,7 +15,8 @@ npx byow-check@next wallet.example --manual                     # level 2 with a
 It checks, in this order, with no browser: the URL is one a site may open, the page loads, and it does not send
 `Cross-Origin-Opener-Policy: same-origin` (which cuts the window a site talks through). Then it opens the
 wallet and runs level 0 (handshake and messages), level 1 (safety before any UI) and, if you ask, level 2
-(rejecting, and approving to get a sign-in proof that verifies). Every rule has a stable id such as
+(rejecting, and approving to get a sign-in proof that verifies). A rule about connecting or signing is asked once for
+every method the wallet offers, and one run reports all that fail. Every rule has a stable id such as
 `L1.origin-lock`. For a failure it says what it saw, why that matters, what to change, and links to the section
 of [SPEC.md](https://github.com/byow-protocol/byow/blob/main/SPEC.md) that says so.
 
@@ -24,6 +26,7 @@ of [SPEC.md](https://github.com/byow-protocol/byow/blob/main/SPEC.md) that says 
 | `--manual` | Level 2 by a person: a visible browser opens the wallet and the checker says what to click. For passkey and hardware wallets. It never relaxes a check. |
 | `--browser chromium\|webkit\|firefox\|all` | Default chromium. `all` runs the three and summarises each. |
 | `--headed` | Show the browser for levels 0 and 1 as well. |
+| `--rpc <url>` | An EVM node for the wallet's EVM chain. Needed only for level 2 of a wallet whose account is a contract: nobody but its contract can check that sign-in. |
 | `--format json` | One JSON document on stdout: stable keys, every result with its rule, reason, fix and link. |
 | `--no-color` | Colour is only used on a terminal, and never when `NO_COLOR` is set. |
 | `--help`, `--version` | |

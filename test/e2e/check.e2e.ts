@@ -56,7 +56,7 @@ function exec(args: string[], env: Record<string, string> = {}): Promise<{ code:
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
-    const timer = setTimeout(() => child.kill(), 120_000);
+    const timer = setTimeout(() => child.kill(), 280_000); // every engine, every kind of chain
     child.on("close", (code) => (clearTimeout(timer), resolve({ code, stdout, stderr })));
   });
 }
@@ -69,7 +69,10 @@ describe("byow-check", () => {
       expect(json).not.toBeNull();
       const all = [...json!.preflight.results, ...json!.runs.flatMap((r) => r.results)];
       expect(all.filter((r) => r.status !== "pass").map((r) => `${r.id}:${r.status}`)).toEqual([]);
-      expect(json!.runs[0]!.results).toHaveLength(21);
+      expect(json!.runs[0]!.results).toHaveLength(22);
+      // One wallet, four kinds of chain: the rules about connecting and signing were asked of each.
+      expect(json!.runs[0]!.results.find((r) => r.id === "L2.approve-connect")!.detail).toContain("(xrpl_connect, eip155_connect, stellar_connect, bip122_connect)");
+      expect(json!.runs[0]!.results.find((r) => r.id === "L1.no-auto-sign")!.detail).toContain("eth_signTypedData_v4");
       expect(code).toBe(0);
     });
   }
@@ -79,7 +82,7 @@ describe("byow-check", () => {
     expect(json!.runs.map((r) => r.engine)).toEqual(["chromium", "webkit", "firefox"]);
     expect(code).toBe(0);
     const text = await exec([path.join(root, "check/cli.mjs"), toy, "--approve", "#approve", "--reject", "#reject", "--browser", "all", "--no-color"]);
-    expect(text.stdout).toMatch(/Per engine\n {2}✓ chromium {2}21 passed\n {2}✓ webkit {4}21 passed\n {2}✓ firefox {3}21 passed\n/);
+    expect(text.stdout).toMatch(/Per engine\n {2}✓ chromium {2}22 passed\n {2}✓ webkit {4}22 passed\n {2}✓ firefox {3}22 passed\n/);
   });
 
   it("fails a naive wallet on the checks that protect users", async () => {
@@ -88,9 +91,11 @@ describe("byow-check", () => {
     const mustFail = [
       "L0.unknown-method", "L0.malformed-with-id", "L0.malformed-no-id", "L0.positional-params", "L0.oversize", "L0.ignores-non-byow",
       "L1.origin-lock", "L1.no-auto-approve", "L1.one-ui-request-per-document", "L1.unsupported-chain-before-ui", "L1.bad-params-before-ui",
-      "L1.chain-outside-manifest", "L1.no-auto-sign", "L1.signature-field-refused", "L1.sign-in-memo-refused",
+      "L1.chain-outside-manifest", "L1.no-auto-sign", "L1.signature-field-refused", "L1.sign-in-memo-refused", "L1.sign-in-text-refused",
     ];
     for (const id of mustFail) expect(failed, id).toContain(id);
+    // One run names everything there is to fix, not just the first chain it went wrong on.
+    expect(byId(json!, "L1.no-auto-sign")!.detail).toBe("xrpl_signTransaction: signed without anyone approving; personal_sign: signed without anyone approving");
     expect(code).toBe(1);
   });
 

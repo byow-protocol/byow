@@ -111,22 +111,23 @@ async function runEngine(engine: Engine, o: Options, target: URL, io: IO, progre
   const state: State = {};
   const say = (message: string) => io.err(`\n  Your turn  ${message}\n\n`);
   const interactive: Interactive = o.manual ? { mode: "manual", say } : o.approve !== undefined ? { mode: "auto", approve: o.approve, reject: o.reject! } : { mode: "off" };
+  const rpc = o.rpc === undefined ? {} : { rpc: o.rpc };
   let session: Session | undefined;
   try {
     session = await Session.start(engine, target, { headed: o.headed });
     let browser = session.browserName;
-    const results = await runChecks({ s: session, state, interactive }, o.manual ? ["L0", "L1"] : ["L0", "L1", "L2"], progress);
+    const results = await runChecks({ s: session, state, interactive, ...rpc }, o.manual ? ["L0", "L1"] : ["L0", "L1", "L2"], progress);
     if (o.manual) {
       if (!state.blocked) {
         await session.close();
         session = undefined;
         clearProgress();
-        io.err("\n  Levels 0 and 1 are done. Level 2 needs you.\n  The wallet opens in a visible browser twice: first you reject a sign-in, then you approve one.\n  Press Enter to start. ");
+        io.err("\n  Levels 0 and 1 are done. Level 2 needs you.\n  The wallet opens in a visible browser: first you reject a sign-in, then you approve one for each kind of chain the wallet has.\n  Press Enter to start. ");
         await io.waitForEnter();
         session = await Session.start(engine, target, { headed: !io.headless, manual: !io.headless });
         if (session.browserName !== browser) browser = `${browser}; level 2 in ${session.browserName}`;
       }
-      results.push(...(await runChecks({ s: session!, state, interactive }, ["L2"], progress)));
+      results.push(...(await runChecks({ s: session!, state, interactive, ...rpc }, ["L2"], progress)));
     }
     clearProgress();
     return { engine, browser, results };

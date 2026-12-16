@@ -13,6 +13,8 @@ export interface Options {
   reject?: string;
   manual: boolean;
   headed: boolean;
+  /** An EVM node, to check a smart account's sign-in with. */
+  rpc?: string;
   format: "text" | "json";
   color: boolean | "auto";
 }
@@ -41,6 +43,8 @@ Options
   --reject <css>    the wallet's Reject button    (level 2, automatic; needs --approve)
   --manual          level 2 with a person: a visible browser opens the wallet and this
                     tells you what to click. For passkey and hardware wallets.
+  --rpc <url>       an EVM node for the wallet's EVM chain. Only needed for level 2 of a smart
+                    account, whose sign-in nobody but its contract can check
   --browser <b>     chromium (default), webkit, firefox, or all
   --headed          show the browser for levels 0 and 1 as well
   --format <f>      text (default) or json
@@ -100,6 +104,12 @@ export function parseArgs(argv: readonly string[]): Parsed {
         const v = valueOf(flag, inline);
         if (v === undefined || v === "" || v.startsWith("--")) return usage(`${flag} needs a CSS selector, for example ${flag} '#${flag.slice(2)}'`);
         o[flag === "--approve" ? "approve" : "reject"] = v;
+        break;
+      }
+      case "--rpc": {
+        const v = valueOf(flag, inline);
+        if (v === undefined || !/^https?:\/\/./.test(v)) return usage(`--rpc needs a URL (got ${v === undefined ? "nothing" : `"${v}"`})`);
+        o.rpc = v;
         break;
       }
       case "--browser": {
