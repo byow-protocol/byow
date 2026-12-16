@@ -93,7 +93,7 @@ integrators that depend on it. It was made to speak BYOW in an afternoon, withou
 and it passes `byow-check`'s 19 no-human checks on Chromium, WebKit and Firefox. What that taught:
 
 - **A real wallet adds BYOW beside what it has.** It kept its own wire for its existing integrators and
-  for its EVM side, which BYOW cannot carry yet. One file translates a BYOW request into the wallet's own
+  for its EVM side, which BYOW could not carry then (it can since 2026-12-16). One file translates a BYOW request into the wallet's own
   and back. That is the realistic adoption path for any wallet with users, and it cost about 250 lines.
 - **The kit is optional, the parsers are not.** It has its own popup and review screens, so it did not
   use `createWalletServer`. It did reuse `src/protocol.ts` and `src/xrpl/profile.ts` as they are. Those two

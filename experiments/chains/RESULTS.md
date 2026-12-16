@@ -1,7 +1,8 @@
 # The chain families, on real chains, measured 2026-12-16
 
 Each script runs the reference kit, the site SDK and the verifiers in one process, against a chain that has never heard of
-any of them. Test networks, read-only calls and throwaway keys only.
+any of them. Test networks, read-only calls and throwaway keys only. All of it was run again after the code had been read a second
+time and fixed, with the same results; the hashes below are from the first run.
 
 ```bash
 KEY=0x<a throwaway key> node experiments/chains/run.mjs fund-xrpl-evm     # test XRP, from the XRP Ledger testnet's faucet over the bridge
