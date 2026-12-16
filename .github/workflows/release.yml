@@ -5,6 +5,9 @@
 # It STAGES both versions under the `next` tag: nothing reaches `npm install`
 # until a maintainer approves each one on npmjs.com with their passkey.
 # A release starts when a tag vX.Y.Z is pushed; both packages must carry it.
+#
+# The trust is set up once per package, by a maintainer who is logged in to npm:
+#   npx npm@12.2.3 trust github <package> --file release.yml --repo byow-protocol/byow --env release --allow-stage-publish
 name: release
 
 on:
@@ -39,6 +42,10 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       # Provenance is attached automatically for a public repository.
-      - run: npm stage publish
-      - run: npm stage publish
+      - run: npm stage publish --tag next
+      - run: npm stage publish --tag next
         working-directory: check
+      # When npm does not trust this workflow it says only that a token is invalid. Its own log has the reason.
+      - name: Why npm refused
+        if: failure()
+        run: grep -h oidc ~/.npm/_logs/*-debug-*.log || true
