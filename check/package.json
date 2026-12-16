@@ -27,7 +27,7 @@
     "node": ">=20.19"
   },
   "bin": {
-    "byow-check": "./cli.mjs"
+    "byow-check": "cli.mjs"
   },
   "files": [
     "cli.mjs",
@@ -43,6 +43,6 @@
   },
   "publishConfig": {
     "access": "public",
-    "tag": "next"
+    "tag": "latest"
   }
 }

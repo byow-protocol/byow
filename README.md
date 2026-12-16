@@ -34,7 +34,7 @@ https://github.com/user-attachments/assets/48cfdb51-fb6d-409f-89e2-db2b2a6752fb
 ## Start in two minutes
 
 ```bash
-npm i byow-protocol@next
+npm i byow-protocol
 npm i xrpl                  # only for the XRP Ledger and Xahau
 npm i @scure/btc-signer     # only for Bitcoin. EVM chains and Stellar need nothing more
 ```
@@ -93,7 +93,7 @@ createWalletServer({
 **Does it speak BYOW?** Run any wallet against the spec in a real browser:
 
 ```bash
-npx byow-check@next https://your-wallet.example/
+npx byow-check@latest https://your-wallet.example/
 ```
 
 Building a wallet with an AI agent? Hand it **[docs/BUILD_A_WALLET.md](docs/BUILD_A_WALLET.md)**.
@@ -282,10 +282,10 @@ The reference signer (`byow-protocol/xrpl/signer`) is built on xrpl.js, so it si
 ## Check a wallet
 
 ```bash
-npx byow-check@next https://wallet.example/                    # levels 0 and 1: nobody needed
-npx byow-check@next wallet.example                             # a bare domain means /.well-known/byow
-npx byow-check@next http://localhost:5174/ --approve '#approve' --reject '#reject'
-npx byow-check@next wallet.example --manual                    # level 2 with a person at the keyboard
+npx byow-check@latest https://wallet.example/                  # levels 0 and 1: nobody needed
+npx byow-check@latest wallet.example                           # a bare domain means /.well-known/byow
+npx byow-check@latest http://localhost:5174/ --approve '#approve' --reject '#reject'
+npx byow-check@latest wallet.example --manual                  # level 2 with a person at the keyboard
 ```
 
 The checker runs the wallet in a real browser against the raw protocol (it never uses the site SDK), on every

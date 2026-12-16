@@ -1084,7 +1084,7 @@ request. A wallet does not add one of its own (5.3).
 
 ## 15. Conformance **[built for the window carrier]**
 
-`byow-check <wallet>` (`npx byow-check@next <wallet-url>`) runs a wallet in a real browser (Chromium, WebKit or
+`byow-check <wallet>` (`npx byow-check@latest <wallet-url>`) runs a wallet in a real browser (Chromium, WebKit or
 Firefox) against a raw-protocol harness that does not use this repo's site SDK, and prints a pass/fail report,
 optionally as JSON. `<wallet>` is a URL, or a bare domain, which means its front door (section 10). Every check
 has a stable id (`L1.origin-lock`), and every failure says why it matters, what to change and which section of

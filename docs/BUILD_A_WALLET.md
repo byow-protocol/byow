@@ -41,14 +41,14 @@ so the loop below ends on a number and not on the agent's opinion.
 > 7. If the wallet is for real money, use your own node or a provider you trust in `network`. Whoever answers it learns
 >    which addresses belong to one person.
 >
-> Then run `npx byow-check@next <your wallet URL> --approve <approve button selector> --reject <reject button selector>`
+> Then run `npx byow-check@latest <your wallet URL> --approve <approve button selector> --reject <reject button selector>`
 > and fix everything that fails. Each failure names a rule, says why it matters and what to change, and links to
 > the section of SPEC.md. Report the final pass count. Do not edit `byow-check` to make it pass.
 
 ## The loop
 
 ```bash
-npx byow-check@next "http://localhost:5174/" --approve '#approve' --reject '#reject'
+npx byow-check@latest "http://localhost:5174/" --approve '#approve' --reject '#reject'
 ```
 
 (In a checkout of this repo, `npm run check -- <url> ...` is the same command.) Level 2 approves a sign-in and one signature

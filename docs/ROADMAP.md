@@ -177,8 +177,8 @@ Still vendored (the site carries copies of six files), which is the case for pub
   that cleans and builds, version `0.2.0-draft.1`, no runtime dependencies and no command, so a site that installs it
   downloads no browser driver. `byow-check` (`check/`) is the checker: its own `package.json`, one command,
   one dependency (`playwright-core`), and one compiled file that carries the protocol parser, the verifier and
-  xrpl.js, so a plain `npx byow-check@next <wallet-url>` needs no peer dependency. Both were first published on the `next` tag on
-  2026-12-06; later versions are staged by the release workflow and approved on npmjs.com.
+  xrpl.js, so a plain `npx byow-check@latest <wallet-url>` needs no peer dependency. Both were first published on
+  2026-12-06; later versions are staged under `latest` by the release workflow and approved on npmjs.com.
 - **`byow-check` is the tool to hand to a wallet author.** A preflight before any browser (URL allowed,
   loads, no COOP `same-origin`, SPEC 7.6); stable rule ids with a reason, a fix and a link per failure; a
   run that stops after one wait when the wallet never speaks; `--format json`; exit codes 0 to 5;

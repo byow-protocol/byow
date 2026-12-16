@@ -26,7 +26,7 @@ export const EXIT = { ok: 0, failed: 1, usage: 2, refused: 3, noBrowser: 4, cras
 export const helpText = (): string => `byow-check ${VERSION}: does this wallet speak BYOW?
 
 Usage
-  npx byow-check@next <wallet-url> [flags]
+  npx byow-check@latest <wallet-url> [flags]
 
   <wallet-url>   a wallet URL (https, or http://localhost while developing), or a bare
                  domain such as wallet.example, which means its front door,

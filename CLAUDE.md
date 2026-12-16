@@ -8,7 +8,7 @@ nothing a wallet says until a signature or the ledger confirms it.
 
 ## Status
 
-**0.2 draft. Public on GitHub at `byow-protocol/byow`, in its own org (2026-11-12). On npm since 2026-12-06 as two pre-releases on the `next` tag: `byow-protocol` (the SDK; npm refused `byow` as too close to existing names) and `byow-check` (`check/`).**
+**0.2 draft. Public on GitHub at `byow-protocol/byow`, in its own org (2026-11-12). On npm since 2026-12-06 as two pre-releases: `byow-protocol` (the SDK; npm refused `byow` as too close to existing names) and `byow-check` (`check/`).**
 
 - **0.1** was a prototype built in one session on 2026-10-02: the popup case only, spun out of a wallet
   project's connect layer.
@@ -136,11 +136,14 @@ node scripts/build-logo.mjs                                      # redraws the l
 **Publishing**
 - The repo is public on GitHub (`byow-protocol/byow`, Shane's go-ahead of 2026-11-12), so whatever is
   pushed is published. Shane said on 2026-12-04 that pushes to BYOW need no review from him. Releases after
-  the first go through `.github/workflows/release.yml`: a pushed `vX.Y.Z` tag stages both packages, and he
-  approves each on npmjs.com with his passkey. Never from the `claspwallet` npm account.
-- **`v0.2.0-draft.2` is tagged and not on npm yet (2026-12-16).** npm does not trust the release workflow ("package not found"): a
-  maintainer has to set that up once per package, with the command in `release.yml`'s header, and then re-run the failed job.
-  `latest` on npm still points at `draft.1`, whose `verifySignIn` takes any key for any account: move it, and deprecate `draft.1`.
+  the first go through `.github/workflows/release.yml`: a pushed `vX.Y.Z` tag stages both packages under `latest`, and he
+  approves them on npmjs.com with his passkey. Never from the `claspwallet` npm account.
+- **A release costs Shane one passkey tap, two at most.** Approve both as one batch on
+  `npmjs.com/settings/shaneonchain/staged-packages` (the steps are in `release.yml`'s header). Ask only when both say they are
+  ready: npm refuses an approval while it is still checking the upload, and the tap is spent. From the command line every
+  approval, `dist-tag` and `deprecate` costs a tap of its own, and a login before them.
+- **`0.2.0-draft.2` is on npm since 2026-12-16**, as `latest`. `draft.1` is deprecated: its `verifySignIn` took any key for any
+  account. Nothing is published to `next` any more; it stays at `draft.2` until somebody who is logged in anyway removes it.
 - Commits carry no AI attribution: no `Co-Authored-By: Claude` or `Claude-Session` lines.
 
 **The logo** (the bag chosen 2026-11-12; the label, the bag printed with the name, December 2026)

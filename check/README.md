@@ -5,11 +5,11 @@ browser against the spec's raw protocol and says, rule by rule, what passes and 
 Stellar and Bitcoin, whichever the wallet offers. Pre-release.
 
 ```bash
-npx byow-check@next <wallet-url> [flags]
-npx byow-check@next https://wallet.example/                     # levels 0 and 1: nobody needed
-npx byow-check@next wallet.example                              # a bare domain means /.well-known/byow
-npx byow-check@next http://localhost:5174/ --approve '#approve' --reject '#reject'
-npx byow-check@next wallet.example --manual                     # level 2 with a person at the keyboard
+npx byow-check@latest <wallet-url> [flags]
+npx byow-check@latest https://wallet.example/                   # levels 0 and 1: nobody needed
+npx byow-check@latest wallet.example                            # a bare domain means /.well-known/byow
+npx byow-check@latest http://localhost:5174/ --approve '#approve' --reject '#reject'
+npx byow-check@latest wallet.example --manual                   # level 2 with a person at the keyboard
 ```
 
 It checks, in this order, with no browser: the URL is one a site may open, the page loads, and it does not send
