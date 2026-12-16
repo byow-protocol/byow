@@ -59,7 +59,7 @@ describe("byow-check, the checker", () => {
   it("is its own package, with the one dependency and one command", () => {
     expect(checker.name).toBe("byow-check");
     expect(Object.keys(checker.dependencies)).toEqual(["playwright-core"]);
-    expect(checker.bin).toEqual({ "byow-check": "./cli.mjs" });
+    expect(checker.bin).toEqual({ "byow-check": "cli.mjs" });
     expect(checker.repository).toMatchObject({ url: "git+https://github.com/byow-protocol/byow.git", directory: "check" });
     expect(checker.author).toBe("BYOW contributors");
     expect(checker.license).toBe("MIT");
