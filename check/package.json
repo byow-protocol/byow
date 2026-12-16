@@ -1,6 +1,6 @@
 {
   "name": "byow-check",
-  "version": "0.2.0-draft.2",
+  "version": "0.2.0",
   "description": "Does this wallet speak BYOW? Runs any wallet (XRP Ledger, EVM, Stellar, Bitcoin) in a real browser against the BYOW spec: stable rule ids, a reason and a fix for each failure, JSON output, exit codes.",
   "keywords": [
     "byow",
@@ -42,7 +42,6 @@
     "playwright-core": "1.62.0"
   },
   "publishConfig": {
-    "access": "public",
-    "tag": "latest"
+    "access": "public"
   }
 }

@@ -2,8 +2,9 @@
 # conformance checker). npm trusts exactly this workflow, in this repository,
 # running in the `release` environment: no tokens.
 #
-# It STAGES both versions under the `latest` tag: nothing reaches `npm install`
-# until a maintainer approves them on npmjs.com with their passkey.
+# It STAGES both versions: nothing reaches `npm install` until a maintainer approves
+# them on npmjs.com with their passkey. They become `latest`, or `next` if the version has a
+# hyphen (0.3.0-beta.1), which nobody gets without asking for it.
 # A release starts when a tag vX.Y.Z is pushed; both packages must carry it.
 #
 # To approve: npmjs.com, account settings, Staged Packages. "Add to batch" on both and "Approve (2)" is one
@@ -42,12 +43,13 @@ jobs:
             echo "Tag $GITHUB_REF_NAME must equal both versions (byow-protocol $sdk, byow-check $check)." >&2
             exit 1
           fi
+          case "$sdk" in *-*) echo "DIST_TAG=next" ;; *) echo "DIST_TAG=latest" ;; esac >> "$GITHUB_ENV"
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm test
       # Provenance is attached automatically for a public repository.
-      - run: npm stage publish --tag latest
-      - run: npm stage publish --tag latest
+      - run: npm stage publish --tag "$DIST_TAG"
+      - run: npm stage publish --tag "$DIST_TAG"
         working-directory: check
       # When npm does not trust this workflow it says only that a token is invalid. Its own log has the reason.
       - name: Why npm refused

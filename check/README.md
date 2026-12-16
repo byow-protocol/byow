@@ -2,7 +2,7 @@
 
 Does this wallet speak [BYOW](https://github.com/byow-protocol/byow)? `byow-check` runs a wallet in a real
 browser against the spec's raw protocol and says, rule by rule, what passes and what does not: the XRP Ledger, EVM chains,
-Stellar and Bitcoin, whichever the wallet offers. Pre-release.
+Stellar and Bitcoin, whichever the wallet offers.
 
 ```bash
 npx byow-check@latest <wallet-url> [flags]

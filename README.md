@@ -9,10 +9,10 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/byow-protocol"><img alt="npm: byow-protocol" src="https://img.shields.io/npm/v/byow-protocol/next?label=byow-protocol&color=c4925a"></a>
-  <a href="https://www.npmjs.com/package/byow-check"><img alt="npm: byow-check" src="https://img.shields.io/npm/v/byow-check/next?label=byow-check&color=c4925a"></a>
+  <a href="https://www.npmjs.com/package/byow-protocol"><img alt="npm: byow-protocol" src="https://img.shields.io/npm/v/byow-protocol?label=byow-protocol&color=c4925a"></a>
+  <a href="https://www.npmjs.com/package/byow-check"><img alt="npm: byow-check" src="https://img.shields.io/npm/v/byow-check?label=byow-check&color=c4925a"></a>
   <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-16181d"></a>
-  <a href="SPEC.md"><img alt="Spec: 0.2 draft" src="https://img.shields.io/badge/spec-0.2%20draft-ff48b0"></a>
+  <a href="SPEC.md"><img alt="Spec: 0.2" src="https://img.shields.io/badge/spec-0.2-ff48b0"></a>
 </p>
 
 ## Why
@@ -152,8 +152,9 @@ The site trusts nothing a wallet says until a signature or the chain confirms it
 the chain, and the wallet writes the site's name itself, so nobody can collect one for use elsewhere. A payment is checked
 field by field against what the site asked for, and then on the chain.
 
-**Status: 0.2 draft, a pre-release.** In 0.x anything may break. Read **[SPEC.md](SPEC.md)** for the protocol;
-**[docs/ROADMAP.md](docs/ROADMAP.md)** says what is left and what must be proven before anything freezes.
+**Status: 0.2.** It works, and it is young: anything may still change before 1.0, and nobody outside the project has audited
+it. Read **[SPEC.md](SPEC.md)** for the protocol; **[docs/ROADMAP.md](docs/ROADMAP.md)** says what is left and what must be
+proven before anything freezes.
 
 ## The three sides, in full
 

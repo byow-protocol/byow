@@ -8,7 +8,7 @@ nothing a wallet says until a signature or the ledger confirms it.
 
 ## Status
 
-**0.2 draft. Public on GitHub at `byow-protocol/byow`, in its own org (2026-11-12). On npm since 2026-12-06 as two pre-releases: `byow-protocol` (the SDK; npm refused `byow` as too close to existing names) and `byow-check` (`check/`).**
+**0.2. Public on GitHub at `byow-protocol/byow`, in its own org (2026-11-12). On npm since 2026-12-06 as two packages: `byow-protocol` (the SDK; npm refused `byow` as too close to existing names) and `byow-check` (`check/`).**
 
 - **0.1** was a prototype built in one session on 2026-10-02: the popup case only, spun out of a wallet
   project's connect layer.
@@ -18,7 +18,7 @@ nothing a wallet says until a signature or the ledger confirms it.
   `connect()` and one `verifyAccount()`: the XRP Ledger (and Xahau, through an injected codec), EVM (`eip155:<any>`, so
   the XRPL EVM and Flare are only numbers), Stellar and Bitcoin, the last three since 2026-12-16; the site SDK, the wallet
   kit, a verifier per family, an EIP-1193 provider and an EIP-6963 bridge, a reference mailbox, `byow-check`, a toy wallet
-  and a demo site. Installable as two pre-release packages: `byow-protocol` (the SDK; its only runtime dependencies are
+  and a demo site. Installable as two packages: `byow-protocol` (the SDK; its only runtime dependencies are
   `@noble/curves` and `@noble/hashes`) and `byow-check` (in `check/`).
 - **Proven on real chains** (2026-12-16, `experiments/chains/RESULTS.md`): the XRP Ledger, XRPL EVM and Stellar testnets, Bitcoin Core on
   regtest, and smart-account sign-in by read-only calls on nine EVM chains. No payment on any mainnet.
@@ -28,7 +28,7 @@ nothing a wallet says until a signature or the ledger confirms it.
 - **Sketched only:** `inbox`, a site endpoint for agents, the xrpl-connect bridge, multi-signing (SPEC 18).
 - **First production wallet:** a passkey web wallet has spoken BYOW since 2026-11-12, and passes
   `byow-check`'s 19 no-human checks of that time on all three engines. What it showed is in `docs/ROADMAP.md` §4a.
-- **Health (2026-12-16, `0.2.0-draft.2`):** 902 unit tests; 71 browser tests on three engines, 1 skipped (Firefox cannot isolate the
+- **Health (2026-12-16, `0.2.0`):** 905 unit tests; 71 browser tests on three engines, 1 skipped (Firefox cannot isolate the
   opener); the toy wallet passes every check in four families on all three, and the naive one fails. EVM has had a correctness review
   and nobody has tried to break it; nobody outside the project has audited anything.
 
@@ -80,7 +80,8 @@ node scripts/build-logo.mjs                                      # redraws the l
   review screen first (`problemRow`).
 - **No signature may mean something else.** A sign-in for another site is refused by every method that signs (on Bitcoin a message
   is a transaction, so PSBTs too). On Bitcoin and the XRP Ledger a signature does not name its network: test keys are kept
-  apart, or what could fit the real network is refused (SPEC 5.3, 5.10).
+  apart, or what could fit the real network is refused (SPEC 5.3, 5.10). On the XRP Ledger only two fields decide that, the
+  `NetworkID` and the last ledger. The rule must not touch a test network's own numbers: xrpl.js's `autofill` writes them.
 - **A sign-in made over a link says so**, and a server takes one only for the addresses in `links` (SPEC 8.6). One link gets one
   answer, from one window, however often it arrives (SPEC 8.2).
 - **What a wallet in the page is handed is a copy.** What its answer is checked against never leaves the SDK.
@@ -136,14 +137,15 @@ node scripts/build-logo.mjs                                      # redraws the l
 **Publishing**
 - The repo is public on GitHub (`byow-protocol/byow`, Shane's go-ahead of 2026-11-12), so whatever is
   pushed is published. Shane said on 2026-12-04 that pushes to BYOW need no review from him. Releases after
-  the first go through `.github/workflows/release.yml`: a pushed `vX.Y.Z` tag stages both packages under `latest`, and he
-  approves them on npmjs.com with his passkey. Never from the `claspwallet` npm account.
+  the first go through `.github/workflows/release.yml`: a pushed `vX.Y.Z` tag stages both packages, as `latest`, or as `next`
+  when the version has a hyphen, and he approves them on npmjs.com with his passkey. Never from the `claspwallet` npm account.
 - **A release costs Shane one passkey tap, two at most.** Approve both as one batch on
   `npmjs.com/settings/shaneonchain/staged-packages` (the steps are in `release.yml`'s header). Ask only when both say they are
   ready: npm refuses an approval while it is still checking the upload, and the tap is spent. From the command line every
   approval, `dist-tag` and `deprecate` costs a tap of its own, and a login before them.
-- **`0.2.0-draft.2` is on npm since 2026-12-16**, as `latest`. `draft.1` is deprecated: its `verifySignIn` took any key for any
-  account. Nothing is published to `next` any more; it stays at `draft.2` until somebody who is logged in anyway removes it.
+- **No `-draft` in a version** (Shane, 2026-12-16: it puts people off). `0.2.0` says enough: in 0.x anything may change, and the
+  README says so in words. On npm, `0.2.0-draft.1` is deprecated (its `verifySignIn` took any key for any account), and `next` still
+  points at `draft.2`, which no document names any more.
 - Commits carry no AI attribution: no `Co-Authored-By: Claude` or `Claude-Session` lines.
 
 **The logo** (the bag chosen 2026-11-12; the label, the bag printed with the name, December 2026)
