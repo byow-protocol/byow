@@ -138,6 +138,9 @@ node scripts/build-logo.mjs                                      # redraws the l
   pushed is published. Shane said on 2026-12-04 that pushes to BYOW need no review from him. Releases after
   the first go through `.github/workflows/release.yml`: a pushed `vX.Y.Z` tag stages both packages, and he
   approves each on npmjs.com with his passkey. Never from the `claspwallet` npm account.
+- **`v0.2.0-draft.2` is tagged and not on npm yet (2026-12-16).** npm does not trust the release workflow ("package not found"): a
+  maintainer has to set that up once per package, with the command in `release.yml`'s header, and then re-run the failed job.
+  `latest` on npm still points at `draft.1`, whose `verifySignIn` takes any key for any account: move it, and deprecate `draft.1`.
 - Commits carry no AI attribution: no `Co-Authored-By: Claude` or `Claude-Session` lines.
 
 **The logo** (the bag chosen 2026-11-12; the label, the bag printed with the name, December 2026)
