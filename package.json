@@ -84,6 +84,22 @@
       "types": "./dist/evm/injected.d.ts",
       "default": "./dist/evm/injected.js"
     },
+    "./stellar": {
+      "types": "./dist/stellar/profile.d.ts",
+      "default": "./dist/stellar/profile.js"
+    },
+    "./stellar/verify": {
+      "types": "./dist/stellar/verify.d.ts",
+      "default": "./dist/stellar/verify.js"
+    },
+    "./stellar/wallet": {
+      "types": "./dist/stellar/wallet.d.ts",
+      "default": "./dist/stellar/wallet.js"
+    },
+    "./stellar/signer": {
+      "types": "./dist/stellar/signer.d.ts",
+      "default": "./dist/stellar/signer.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
