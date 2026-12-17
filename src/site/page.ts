@@ -8,6 +8,7 @@
 
 import { ByowError, CORE_INFO, EVENT_ANNOUNCE, EVENT_DISCOVER, ICON_RE, MAX_ICON_CHARS, SUPPORTED_VERSIONS, fromWireError, highestCommonVersion, isPlainObject, newId, parseManifest, parseMessage, rpcRequest, safeText } from "../protocol.js";
 import type { CallSpec, Carrier, WalletInfo } from "./wallet.js";
+import { waitMs } from "../timers.js";
 
 export interface AnnouncedWallet {
   /** Stable for this page load. */
@@ -20,7 +21,7 @@ export interface AnnouncedWallet {
 }
 
 export interface PageOptions {
-  /** ms to wait for the user to decide on a request. Default 300000. */
+  /** ms to wait for the user to decide on a request. Default 300000. `Infinity` is as long as a timer can wait, about 24 days. */
   requestTimeoutMs?: number;
 }
 
@@ -57,7 +58,7 @@ export function discoverWallets(onWallet: (w: AnnouncedWallet) => void, o: PageO
 type PageRequest = (message: unknown) => Promise<unknown>;
 
 function pageCarrier(request: PageRequest, versions: string[], o: PageOptions): Carrier {
-  const timeoutMs = o.requestTimeoutMs ?? 300_000;
+  const timeoutMs = waitMs(o.requestTimeoutMs, 300_000);
   let busy = false;
 
   /** One request, one answer, with the answer treated as hostile: wrong id, wrong shape or silence all fail. */

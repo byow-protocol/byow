@@ -69,6 +69,23 @@ describe("the window carrier, in-process", () => {
     expect(Date.now() - t0).toBeLessThan(3000);
   });
 
+  it("waits as long as the site says: a limit that no timer can hold is not no wait at all, and one that is no number is the usual one", async () => {
+    // A timer asked for more than 2^31-1 ms fires at once. The site gave up after 0.3 s, and shut the window on whoever was reading it.
+    for (const limit of [Infinity, 30 * 24 * 3600 * 1000, NaN, 0, -1]) {
+      let answer: () => void = () => {};
+      // A wallet that takes a moment to load, and a person who takes one to decide.
+      const slow = page((req, reply) => void (answer = () => reply(rpcResult(req.id, { text: "in time" }))));
+      browser = fakeBrowser((win, popup) => void setTimeout(() => slow(win, popup), 60));
+      const asked = site({ handshakeTimeoutMs: limit, requestTimeoutMs: limit }).request("test_echo", { chain: "test:1" });
+      asked.catch(() => {});
+      await new Promise((r) => setTimeout(r, 500));
+      expect(browser.popups[0]!.closed, String(limit)).toBe(false);
+      answer();
+      await expect(asked, String(limit)).resolves.toEqual({ text: "in time" });
+      browser.restore();
+    }
+  });
+
   it("says which address it waited at, and what a wallet named only by its domain has to have there", async () => {
     browser = fakeBrowser(() => {}); // a page that never speaks
     const at = (url: string) => new ByowWallet(url, { profiles: [profile], isolateOpener: false, handshakeTimeoutMs: 20 }).request("test_echo", { chain: "test:1" });

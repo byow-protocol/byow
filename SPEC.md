@@ -718,6 +718,12 @@ BYOW wallet, or a closed window. A window that closes before it ever spoke is a 
 closes and not twenty seconds later. An answer that carries the request's `id` and is otherwise malformed is the
 answer: the site reports `invalid_response` at once instead of waiting for a better one **[audit]**. Timeouts and
 blocked popups MUST NOT be reported as `user_rejected`.
+
+A limit a site chooses has to be one a timer can hold **[audit]**. Asked to wait more than 2^31-1 ms (about 24.8 days),
+`Infinity` included, a browser's timer does not wait at all **[measured]** (Appendix A): a site that wanted no limit had the
+shortest one, and its wallet's window was shut on whoever was reading it. The reference SDK waits as long as a timer can
+instead, and takes a limit that is not a positive number for the default. The same goes for a link's lifetime (8.6), which
+also has to be a time a wallet can read.
 **[review]** When a site gives up on a request (timeout, invalid response, refusal) it MUST close the wallet
 window: otherwise a user who approves later signs something the site has already reported as failed, and a
 retry could pay twice.
@@ -1297,6 +1303,10 @@ those messages arrives in all three engines. From `pagehide` on, `event.source` 
 window closed up to 4 ms before a message was there. `pagehide` is the event to build on, since Safari on iOS has no
 `beforeunload`; nothing here was measured on a phone. `test/e2e/closing.e2e.ts` closes a wallet that is submitting, for every
 family: before this was measured the site heard `user_rejected` each time, and now it gets the signed transaction.
+
+**Timers, measured 2026-12-16** (`test/e2e/byow.e2e.ts`). A site that set its request limit to `Infinity`, or to 30 days, had
+its wallet's window closed within a second in all three engines, with the user's review still on it, and one that set its
+handshake limit so never got as far as the wallet. A timer holds at most 2^31-1 ms.
 
 Two further results from building the prototype, both fixed in this repo and pinned by tests:
 

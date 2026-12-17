@@ -16,6 +16,7 @@ import {
   parseMessage,
   rpcRequest,
 } from "../protocol.js";
+import { waitMs } from "../timers.js";
 import { FRONT_DOOR_PATH, resolveWallet } from "./discovery.js";
 import type { CallSpec, Carrier, WalletInfo } from "./wallet.js";
 
@@ -46,7 +47,7 @@ export interface WindowOptions {
   windowFeatures?: string;
   /** ms from opening the popup to the wallet saying ready. Default 20000. */
   handshakeTimeoutMs?: number;
-  /** ms to wait for the user to decide on a request. Default 300000. */
+  /** ms to wait for the user to decide on a request. Default 300000. `Infinity` is as long as a timer can wait, about 24 days. */
   requestTimeoutMs?: number;
 }
 
@@ -108,8 +109,8 @@ export function windowCarrier(walletUrl: string | URL, options: WindowOptions = 
     requireContainedIsolation: options.requireContainedIsolation ?? false,
     allowCrossOriginRedirect: options.allowCrossOriginRedirect ?? false,
     windowFeatures: options.windowFeatures ?? "popup=yes,width=440,height=760",
-    handshakeTimeoutMs: options.handshakeTimeoutMs ?? 20_000,
-    requestTimeoutMs: options.requestTimeoutMs ?? 300_000,
+    handshakeTimeoutMs: waitMs(options.handshakeTimeoutMs, 20_000),
+    requestTimeoutMs: waitMs(options.requestTimeoutMs, 300_000),
     allowOrigin: options.allowOrigin,
   };
   const windowName = "byow-" + newId().slice(0, 12);

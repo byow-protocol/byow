@@ -258,8 +258,13 @@ In the core, some of what it found had been there since 0.2's first day:
   a no, and the wallet kit said nothing on its way out, so a site would ask again and the user would pay twice. The spec
   warned of exactly that a paragraph further on, about timeouts. Now the wallet says what it has signed as its window goes, and the site
   waits for that (SPEC 7.7). A wallet that had met the problem on a wire of its own pointed here.
+- **A site that asked for no time limit got the shortest one.** A timer cannot wait longer than about 24.8 days, and one asked to,
+  `Infinity` included, fires at once: the window was shut on the user within a second, and a link said that it ends at "Infinity",
+  which no wallet can read. Every limit a site or a wallet sets is now held to what a timer can do (`src/timers.ts`). The same
+  wallet's audit found it, in its own SDK first.
 
-**Left:** somebody trying to break the EVM family, as was done for the others; Bitcoin multisig and Stellar contract accounts cannot
+**Left:** a page with no origin of its own (a sandboxed frame, a file opened from disk) cannot be heard by any wallet's window, and
+is told only that the wallet did not answer in time: measure it, then refuse it up front and say why; somebody trying to break the EVM family, as was done for the others; Bitcoin multisig and Stellar contract accounts cannot
 sign in; Stellar's contract authorization entries; a bridge to the Stellar and Bitcoin extensions people have (each has its own
 interface, and neither chain has an EIP-6963); a real hardware wallet on any family; payments on a mainnet.
 

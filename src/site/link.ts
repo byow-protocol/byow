@@ -10,6 +10,7 @@
 import { ByowError, fromWireError, newId, parseMessage, rpcRequest } from "../protocol.js";
 import { deliveryOf, formatRequestLink, hasLink, newChannelId, newKey, open, parseLink, seal } from "../link.js";
 import type { CallSpec, Carrier, WalletInfo } from "./wallet.js";
+import { waitMs } from "../timers.js";
 
 const LINK_INFO: WalletInfo = { carrier: "link", origin: null, manifest: null };
 
@@ -36,7 +37,7 @@ export interface MailboxCarrierOptions {
   via?: string;
   /** Where the wallet should send the user once it has answered. */
   returnUrl?: string;
-  /** How long the request may be answered. Default 10 minutes. */
+  /** How long the request may be answered, in ms. Default 10 minutes. `Infinity` is as long as a timer can wait, about 24 days. */
   timeoutMs?: number;
   /** Pause before asking the mailbox again after an error. Default 1000 ms. */
   retryMs?: number;
@@ -47,7 +48,7 @@ export interface MailboxCarrierOptions {
 export function mailboxCarrier(o: MailboxCarrierOptions): Carrier {
   const base = o.mailbox.replace(/\/$/, "");
   const doFetch = o.fetch ?? fetch;
-  const timeoutMs = o.timeoutMs ?? 10 * 60_000;
+  const timeoutMs = waitMs(o.timeoutMs, 10 * 60_000);
   const abort = o.signal ? { signal: o.signal } : {};
   return {
     kind: "link",
@@ -102,14 +103,14 @@ export interface ReturnCarrierOptions {
   walletUrl: string;
   /** A page on YOUR origin that calls completeReturn(). */
   returnUrl: string;
-  /** How long the request may be answered. Default 10 minutes. */
+  /** How long the request may be answered, in ms. Default 10 minutes. `Infinity` is as long as a timer can wait, about 24 days. */
   timeoutMs?: number;
   /** How the wallet is opened. Default: a new tab with no opener. Runs synchronously inside the click. */
   openUrl?: (url: string) => void;
 }
 
 export function returnCarrier(o: ReturnCarrierOptions): Carrier {
-  const timeoutMs = o.timeoutMs ?? 10 * 60_000;
+  const timeoutMs = waitMs(o.timeoutMs, 10 * 60_000);
   return {
     kind: "link",
     call(spec: CallSpec) {

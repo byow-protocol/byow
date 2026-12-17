@@ -9,6 +9,7 @@
 
 import { readyMessage, parseMessage, type Manifest, type RpcResponse } from "../protocol.js";
 import { createWalletCore, type WalletCore, type WalletCoreOptions } from "./core.js";
+import { MAX_TIMER_MS } from "../timers.js";
 
 export type ServerStatus =
   | { phase: "standalone" } // opened directly, not by a site
@@ -22,7 +23,7 @@ type WalletWindow = Pick<Window, "addEventListener" | "removeEventListener" | "c
 export interface WalletServerOptions extends WalletCoreOptions {
   /** Reuse a core that also serves another carrier in this page. When given, the core options above are ignored. */
   core?: WalletCore;
-  /** ms the window stays open after a successful answer so a follow-up request can reuse it. Default 30000. */
+  /** ms the window stays open after a successful answer so a follow-up request can reuse it. Default 30000. 0 closes it at once. */
   lingerMs?: number;
   onStatus?: (s: ServerStatus) => void;
   /** Injected for tests. */
@@ -89,6 +90,8 @@ export function createWalletServer(options: WalletServerOptions): WalletServer {
 
   /** Tells the site what is signed, if something is and the answer is not out yet. */
   let lastWord: (() => void) | null = null;
+  // No wait at all is a wait a wallet may choose here. One that no timer can hold is as long as a timer can.
+  const linger = Math.min(options.lingerMs! >= 0 ? options.lingerMs! : 30_000, MAX_TIMER_MS);
 
   async function onMessage(ev: MessageEvent): Promise<void> {
     const opener = win.opener;
@@ -145,7 +148,7 @@ export function createWalletServer(options: WalletServerOptions): WalletServer {
     finished = true;
     setStatus({ phase: "done", origin, ok: out.code === undefined });
     // The user's own "no" closes the window at once; a success or a failure stays up so they can read it.
-    scheduleClose(out.code === "user_rejected" ? 300 : options.lingerMs ?? 30_000);
+    scheduleClose(out.code === "user_rejected" ? 300 : linger);
   }
 
   const listener = (ev: Event) => void onMessage(ev as MessageEvent);

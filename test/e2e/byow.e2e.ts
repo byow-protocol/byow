@@ -102,6 +102,21 @@ describe.each(engines)("%s", (name, type) => {
     expect(await page.textContent("#error")).toContain("user_rejected");
   });
 
+  it("waits as long as the site says: a limit that no timer can hold is not no wait at all", async () => {
+    // A browser's timer asked for more than 2^31-1 ms (about 24.8 days) fires at once. So a site that wanted no limit had the shortest one.
+    const month = 30 * 24 * 3600 * 1000;
+    for (const knobs of ["requestMs=Infinity", `requestMs=${month}`, `handshakeMs=Infinity&requestMs=${month}`]) {
+      await fresh(`?${knobs}`);
+      const popup = await connectTo(walletUrl());
+      await popup.waitForSelector("#ask:not([hidden])");
+      await page.waitForTimeout(1500);
+      expect(popup.isClosed(), knobs).toBe(false);
+      expect(await state(), knobs).toBe("connecting");
+      await popup.click("#approve");
+      await page.waitForSelector('#status[data-state="connected"]', { state: "attached" });
+    }
+  });
+
   it("refuses a hostile wallet URL without ever opening a window", async () => {
     await fresh();
     let opened = false;

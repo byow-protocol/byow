@@ -28,7 +28,7 @@ nothing a wallet says until a signature or the ledger confirms it.
 - **Sketched only:** `inbox`, a site endpoint for agents, the xrpl-connect bridge, multi-signing (SPEC 18).
 - **First production wallet:** a passkey web wallet has spoken BYOW since 2026-11-12, and passes
   `byow-check`'s 19 no-human checks of that time on all three engines. What it showed is in `docs/ROADMAP.md` §4a.
-- **Health (2026-12-16, `0.2.2`):** 922 unit tests; 93 browser tests on three engines, 1 skipped (Firefox cannot isolate the
+- **Health (2026-12-16, `0.2.2`):** 930 unit tests; 94 browser tests on three engines, 1 skipped (Firefox cannot isolate the
   opener); the toy wallet passes every check in four families on all three, and the naive one fails. EVM has had a correctness review
   and nobody has tried to break it; nobody outside the project has audited anything.
 
@@ -120,6 +120,8 @@ node scripts/build-logo.mjs                                      # redraws the l
 - A page that is being closed can still post to its opener, in all three engines and however it is closed. From `pagehide` on the message
   has no source in WebKit and Firefox, and the site can see the window closed up to 4 ms before it arrives
   (`experiments/opener/closing.mjs`). Unmeasured: a phone.
+- A timer asked to wait more than 2^31-1 ms (about 24.8 days), `Infinity` included, fires at once, in all three engines and in Node.
+  Every limit a site or a wallet sets goes through `src/timers.ts` first.
 - Playwright closes a window the way a person does only with `close({ runBeforeUnload: true })`, and its WebKit then ignores it on a page
   that has no `beforeunload` listener. Plain `close()` tells the page nothing.
 - Playwright hides popup blockers: Chromium's headless shell has none and the full browser has it turned off by a default

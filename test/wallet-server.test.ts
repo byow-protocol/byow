@@ -329,6 +329,27 @@ describe("wallet server", () => {
     });
   });
 
+  it("lingers as long as its wallet says: a wait that no timer can hold does not close it at once, none at all does, and no number is the usual one", async () => {
+    for (const lingerMs of [Infinity, 30 * 24 * 3600 * 1000]) {
+      const h = harness({ foo_bar: () => 1 }, { lingerMs });
+      await h.post(req("a", "foo_bar"));
+      await vi.advanceTimersByTimeAsync(24 * 3600 * 1000);
+      expect(h.win.close, String(lingerMs)).not.toHaveBeenCalled();
+    }
+    const atOnce = harness({ foo_bar: () => 1 }, { lingerMs: 0 });
+    await atOnce.post(req("a", "foo_bar"));
+    await vi.advanceTimersByTimeAsync(5);
+    expect(atOnce.win.close).toHaveBeenCalled();
+    for (const lingerMs of [NaN, -1]) {
+      const h = harness({ foo_bar: () => 1 }, { lingerMs });
+      await h.post(req("a", "foo_bar"));
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(h.win.close, String(lingerMs)).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(h.win.close, String(lingerMs)).toHaveBeenCalled();
+    }
+  });
+
   it("a refusal that did not spend the document does not close it", async () => {
     const h = harness({ foo_bar: () => { throw new ByowError("bad_params", "no"); } });
     await h.post(req("a", "foo_bar"));

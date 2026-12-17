@@ -13,6 +13,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { MAX_BOX_CHARS } from "./link.js";
+import { MAX_TIMER_MS } from "./timers.js";
 
 export interface MailboxOptions {
   /** How long a channel lives after its request is stored. Default 10 minutes. */
@@ -136,7 +137,7 @@ export function createMailbox(o: MailboxOptions = {}): Mailbox {
       }
       if (req.method !== "GET") return { status: 405 };
       if (ch.response === undefined && req.wait && req.wait > 0) {
-        const ms = Math.min(req.wait * 1000, maxWait, Math.max(0, ch.expires - now()));
+        const ms = Math.min(req.wait * 1000, maxWait, Math.max(0, ch.expires - now()), MAX_TIMER_MS);
         await new Promise<void>((resolve) => {
           const t = setTimeout(done, ms);
           function done() {

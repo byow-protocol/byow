@@ -29,6 +29,16 @@ function setup(o: MailboxOptions = {}) {
 }
 
 describe("the four routes", () => {
+  it("holds a collector who asks to wait longer than a timer can, until the answer is there", async () => {
+    const { put, post, getRes } = setup({ maxWaitMs: Infinity, ttlMs: Infinity });
+    await put(ID);
+    const collecting = getRes(ID, 1e9); // seconds
+    const sofar = await Promise.race([collecting.then((r) => r.status), new Promise((r) => setTimeout(() => r("waiting"), 60))]);
+    expect(sofar).toBe("waiting"); // it used to come back at once with "nothing yet", as fast as it was asked
+    await post(ID);
+    expect(await collecting).toMatchObject({ status: 200 });
+  });
+
   it("stops handing out a request once it has been answered: there is nothing left to do with it but pay twice", async () => {
     const { put, getReq, post, getRes } = setup();
     await put(ID);

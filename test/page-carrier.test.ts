@@ -569,6 +569,13 @@ describe("hostile wallets", () => {
     expect(calls.map((c) => c.method)).toEqual(["byow_info", "test_echo"]);
   });
 
+  it("waits as long as it is told to: a limit that no timer can hold is not no wait at all", async () => {
+    for (const requestTimeoutMs of [Infinity, 30 * 24 * 3600 * 1000, NaN, 0]) {
+      const { wallet } = hostile((r) => (r.method === "byow_info" ? info(r) : new Promise((answer) => setTimeout(() => answer(echo(r)), 120))), { requestTimeoutMs });
+      await expect(ask(wallet), String(requestTimeoutMs)).resolves.toEqual({ text: "hi" });
+    }
+  });
+
   it("the handle is usable again after a timeout", async () => {
     let hang = true;
     const { wallet } = hostile((r) => (r.method === "byow_info" ? info(r) : hang ? new Promise(() => {}) : echo(r)), { requestTimeoutMs: 30 });

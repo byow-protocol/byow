@@ -238,6 +238,20 @@ describe("link through a mailbox", () => {
     await expect(slow).rejects.toMatchObject({ code: "expired", message: expect.stringContaining("no longer waiting") });
   });
 
+  it("a limit that no timer can hold still gives a link a wallet can read", async () => {
+    // It used to say that it ends at "Infinity", which no wallet takes for a time, and then the site waited for ever.
+    const doFetch = mailboxFetch();
+    let link = "";
+    const site = new ByowWallet(mailboxCarrier({ mailbox: `${SITE}/byow`, fetch: doFetch, timeoutMs: Infinity, onLink: (l) => (link = l) }), { profiles: [xrplVerified({ origin: SITE })] });
+    const connected = site.request("xrpl_connect", { chain: "xrpl:1" });
+    await vi.waitFor(() => expect(link).not.toBe(""));
+    const days = ((parseLink(link) as { expires: number }).expires - Date.now() / 1000) / 86_400;
+    expect(days).toBeGreaterThan(24.8);
+    expect(days).toBeLessThan(24.9);
+    await answerLink(wallet(), link, { fetch: doFetch, answers: store() });
+    await expect(connected).resolves.toMatchObject({ address: expect.stringMatching(/^r/) });
+  });
+
   it("stops at once when the site aborts", async () => {
     const ac = new AbortController();
     const { site } = over(((input: RequestInfo | URL, init?: RequestInit) => (init?.signal?.aborted ? Promise.reject(init.signal.reason) : mailboxFetch()(input, init))) as typeof fetch, { core: wallet({ connect: () => new Promise(() => {}) }), signal: ac.signal });
@@ -273,6 +287,20 @@ describe("link through a return URL (same device, no server)", () => {
     expect((r as Account).link).toBe(RETURN); // the page's own SDK knew, and says so
     // A server that has not said that it takes sign-ins by link does not, and neither does one whose links go elsewhere.
     for (const links of [undefined, [], [`${SITE}/other`], [`${RETURN}?to=https://evil.example`]]) expect(verifySignIn(r.proof!, { ...want, ...(links ? { links } : {}) })).toMatchObject({ ok: false, reason: expect.stringContaining(RETURN) });
+  });
+
+  it("a limit that no timer can hold still waits, and the link still says when it ends", async () => {
+    for (const timeoutMs of [Infinity, 30 * 24 * 3600 * 1000]) {
+      let link = "";
+      const asked = new ByowWallet(returnCarrier({ walletUrl: "https://wallet.example/", returnUrl: RETURN, openUrl: (u) => (link = u), timeoutMs }), { profiles: [xrplVerified({ origin: SITE })] }).request("xrpl_connect", { chain: "xrpl:1" });
+      const sofar = await Promise.race([asked.then(() => "answered", (e: ByowError) => e.code), new Promise((r) => setTimeout(() => r("waiting"), 60))]);
+      expect(sofar, String(timeoutMs)).toBe("waiting");
+      const days = ((parseLink(link) as { expires: number }).expires - Date.now() / 1000) / 86_400;
+      expect(days).toBeGreaterThan(24.8);
+      expect(days).toBeLessThan(24.9);
+      walletTab(wallet())(link);
+      await expect(asked).resolves.toMatchObject({ address: expect.stringMatching(/^r/) });
+    }
   });
 
   it("a wallet refuses a link one site made to answer to another", async () => {

@@ -22,6 +22,7 @@ const sdkOptions = {
   profiles: [xrpl, evm, stellar, bitcoin], // these read answers; the server verifies them. xrplVerified() and its like do both in the page
   ...(knobs.get("isolate") === "0" ? { isolateOpener: false } : {}),
   ...(knobs.get("handshakeMs") ? { handshakeTimeoutMs: Number(knobs.get("handshakeMs")) } : {}),
+  ...(knobs.get("requestMs") ? { requestTimeoutMs: Number(knobs.get("requestMs")) } : {}),
 };
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const remembered = rememberedWallets();
