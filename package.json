@@ -1,6 +1,6 @@
 {
   "name": "byow-protocol",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Bring Your Own Wallet: a wallet-agnostic connect protocol for the XRP Ledger, EVM chains (XRPL EVM, Flare), Stellar and Bitcoin. A site integrates once and any wallet works. A site SDK, a wallet kit, verifiers and a reference mailbox. The conformance checker is the separate package byow-check.",
   "keywords": [
     "byow",

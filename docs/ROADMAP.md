@@ -106,7 +106,8 @@ and it passes `byow-check`'s 19 no-human checks on Chromium, WebKit and Firefox.
 - **`byow-check` cannot drive a passkey.** Its interactive level clicked one selector, once. The wallet's approval
   is a touch and then a button, behind a credential the checker's browser does not hold. The checker needed
   a way to run against a wallet a person is operating. `--manual` is that (see section 4d); it has been run
-  with a simulated person in three engines and not yet with a real passkey.
+  with a simulated person in three engines and not yet with a real passkey. Since 0.2.2 `--approve` may also name
+  every button of an approval that takes several, for a wallet whose test build can be clicked.
 - **Unpublished means vendored.** The wallet carries copies of three files from this repo. Every wallet and site
   that adopts before this is on npm will do the same, and the copies will drift.
 - **The front door needs care on hosts that set COOP site-wide.** A redirect from `/.well-known/byow` carries
