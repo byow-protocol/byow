@@ -56,3 +56,20 @@ it is heard, with each value of `Cross-Origin-Opener-Policy` on one side at a ti
 
 The spec used to forbid only `same-origin` on the wallet's page. `same-origin-allow-popups` sounds as if it were made for this, and it is
 for the page that does the opening.
+
+## A closing window, measured 2026-12-16
+
+`node closing.mjs`: the site opens the wallet from a same-origin iframe, somebody closes the wallet, and its page posts one message to its
+opener from every event that a closing page gets. Closed three ways (by hand, by its own `window.close()`, by the site), three runs each.
+
+| Posted from | Chromium 151 | WebKit 26.5 | Firefox 153 |
+|---|---|---|---|
+| `beforeunload` | heard | heard | heard |
+| `pagehide`, `visibilitychange`, `unload` | heard | heard, **from no window** (`event.source` is null) | heard, **from no window** |
+
+The way it was closed makes no difference. A site that looks at `popup.closed` every millisecond saw it true up to 4 ms before the messages
+were there.
+
+So a wallet that is closed between signing a payment and hearing back from its network can still say what it signed, if the site takes a
+message that has no source and does not call the closed window a "no" at once. Until this was measured BYOW did neither, and a payment that was
+on its way was reported as one the user had refused. Not measured: a phone, where a tab is closed by a swipe and Safari has no `beforeunload`.

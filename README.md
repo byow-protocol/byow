@@ -227,7 +227,8 @@ for regular keys, `evmVerified({ origin, rpc })` for smart accounts, `stellarVer
 other signers. Where an account guards something of value, always ask: a key can also have lost its right. The servers these use
 by default are public ones; pass your own.
 
-**When it goes wrong**, everything the SDK throws is a `ByowError` with a `code`: `user_rejected` (the person said no),
+**When it goes wrong**, everything the SDK throws is a `ByowError` with a `code`: `user_rejected` (the person said no,
+or closed the wallet before anything was signed),
 `popup_blocked`, `timeout`, `unsupported_chain`, `invalid_response` (the wallet's answer did not check out), and the rest of
 SPEC section 3. The message says what to do about it.
 

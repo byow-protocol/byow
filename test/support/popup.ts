@@ -17,38 +17,51 @@ export interface Popup {
   postMessage(data: unknown, target: string): void;
 }
 
+// A message is copied when it is posted, not when it arrives.
 const event = (data: unknown, origin: string, source: unknown) => Object.assign(new Event("message"), { data: structuredClone(data), origin, source });
 
 /**
- * Installs a fake `window` for the site. `page` runs once per opened popup, as the wallet page's script would.
+ * Installs a fake `window` for the site. `run` runs once per opened popup, as the wallet page's script would.
  * Returns the popups opened so far, and `restore` to take the fake away.
  */
-export function fakeBrowser(page: (win: WalletWindow, popup: Popup) => void, o: { walletOrigin?: string; siteOrigin?: string } = {}) {
+export function fakeBrowser(run: (win: WalletWindow, popup: Popup) => void, o: { walletOrigin?: string; siteOrigin?: string } = {}) {
   const walletOrigin = o.walletOrigin ?? WALLET;
   const siteOrigin = o.siteOrigin ?? SITE;
   const popups: Popup[] = [];
   const site = Object.assign(new EventTarget(), {
     open() {
       const wallet = new EventTarget() as WalletWindow;
+      let page: "open" | "closing" | "gone" = "open";
       const popup: Popup = {
         closed: false,
         received: [],
-        close: () => void (popup.closed = true),
+        // As measured (experiments/opener/closing.mjs), in the shape that is hardest on the site: what the page says from `pagehide` still
+        // arrives, from no window at all, and up to 4 ms after the site can see the window closed.
+        close() {
+          if (page !== "open") return;
+          popup.closed = true;
+          page = "closing";
+          wallet.dispatchEvent(new Event("pagehide"));
+          page = "gone";
+        },
         postMessage(data, target) {
           popup.received.push({ data, target });
           if (target !== "*" && target !== walletOrigin) return; // the browser would drop it
-          setTimeout(() => popup.closed || wallet.dispatchEvent(event(data, siteOrigin, opener)), 0);
+          const ev = event(data, siteOrigin, opener);
+          setTimeout(() => popup.closed || wallet.dispatchEvent(ev), 0);
         },
       };
       const opener = {
         postMessage(data: unknown, target: string) {
-          if (target !== "*" && target !== siteOrigin) return;
-          setTimeout(() => popup.closed || site.dispatchEvent(event(data, walletOrigin, popup)), 0);
+          if (page === "gone" || (target !== "*" && target !== siteOrigin)) return;
+          const closing = page === "closing";
+          const ev = event(data, walletOrigin, closing ? null : popup);
+          setTimeout(() => site.dispatchEvent(ev), closing ? 4 : 0);
         },
       };
       Object.assign(wallet, { opener, close: popup.close });
       popups.push(popup);
-      page(wallet, popup);
+      run(wallet, popup);
       return popup;
     },
   });

@@ -400,7 +400,7 @@ describe("what a handler is given", () => {
     expect(calls).toHaveLength(1);
     const { ctx, params: got } = calls[0]!;
     expect(got).toEqual(params);
-    expect(ctx).toEqual({ origin: "https://delivery.example", originProof: "delivery", carrier: "link", chain: "test:2", signal: ac.signal });
+    expect(ctx).toEqual({ origin: "https://delivery.example", originProof: "delivery", carrier: "link", chain: "test:2", signal: ac.signal, signed: expect.any(Function) });
     expect(ctx.signal).toBe(ac.signal);
     ac.abort();
     expect(ctx.signal.aborted).toBe(true);

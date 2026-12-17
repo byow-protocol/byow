@@ -241,12 +241,16 @@ export function bitcoinHandlers(o: BitcoinWalletOptions): HandlerSet {
       return null;
     }
   };
-  const submit = async (chain: string, tx: string): Promise<boolean> => {
+  /** The answer, after handing its transaction to the network if this wallet does that. */
+  const submit = async <T extends { tx: string; submitted: boolean }>(chain: string, result: T, willSubmit: boolean, ctx: HandlerContext): Promise<T> => {
+    if (!willSubmit) return result;
+    ctx.signed?.(result);
     try {
-      return (await o.network!.submit!(chain, tx)).accepted === true;
+      result.submitted = (await o.network!.submit!(chain, result.tx)).accepted === true;
     } catch {
-      return false; // the site has the transaction, and submitting it again is harmless
+      /* submitted stays false: the site has the transaction, and submitting it again is harmless */
     }
+    return result;
   };
 
   const connect: Handler = async (params, ctx): Promise<BitcoinConnectResult> => {
@@ -315,7 +319,7 @@ export function bitcoinHandlers(o: BitcoinWalletOptions): HandlerSet {
     const done = finished(tx);
     const psbt = settled(tx);
     if (!done) return { psbt, submitted: false };
-    return { psbt, ...done, submitted: willSubmit ? await submit(p.chain, done.tx) : false };
+    return submit(p.chain, { psbt, ...done, submitted: false }, willSubmit, ctx);
   };
 
   /** What a transaction that made one of our coins says it is worth, when it really is that transaction. */
@@ -389,7 +393,7 @@ export function bitcoinHandlers(o: BitcoinWalletOptions): HandlerSet {
     if (tx.outputsLength > p.recipients.length + 1 || (await signInputs(tx, a, p.chain)) !== tx.inputsLength) throw new Error("the payment has an output or a coin too many");
     const done = finished(tx);
     if (!done || !checkSignedTransfer(p.recipients, done.tx, { chain: p.chain }).ok) throw new Error("the finished payment is not the one that was asked for");
-    return { txid: done.txid, tx: done.tx, submitted: o.network.submit ? await submit(p.chain, done.tx) : false };
+    return submit(p.chain, { txid: done.txid, tx: done.tx, submitted: false }, !!o.network.submit, ctx);
   };
 
   return {

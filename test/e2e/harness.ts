@@ -81,6 +81,22 @@ export function listen(handler: http.RequestListener): Promise<{ port: number; c
 export const staticPage = (body: string, headers: Record<string, string> = {}) =>
   listen((_req, res) => void res.writeHead(200, { "content-type": "text/html; charset=utf-8", ...headers }).end(body));
 
+/**
+ * A wallet on a bad connection: it signs, and never hears from its network (pages/slow-wallet.ts). The empty listener is for Playwright, whose
+ * WebKit leaves a window open that has none when it is asked to close it the way a person does.
+ */
+export async function slowWallet() {
+  const script = await bundlePage("slow-wallet.ts");
+  return listen((req, res) => {
+    if (req.url === "/wallet.js") return void res.writeHead(200, { "content-type": "text/javascript" }).end(script);
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><title>wallet</title><body><div id="ask" hidden><button id="approve">approve</button></div>
+      <button id="close" onclick="window.close()">close</button><script>addEventListener("beforeunload", () => {})</script><script src="/wallet.js"></script></body>`);
+  });
+}
+
+/** Close a window the way a person does: its page gets to hear of it. Playwright's plain close() does not tell it. */
+export const closeByHand = (popup: Page) => popup.close({ runBeforeUnload: true });
+
 /** A URL that 302s to another origin: a wallet that "moved". */
 export const redirector = (to: string) => listen((_req, res) => void res.writeHead(302, { location: to }).end());
 

@@ -6,7 +6,7 @@
 import { chromium, firefox, webkit, type Browser, type BrowserContext, type Page } from "playwright";
 import { parseTransaction, recoverTransactionAddress, keccak256, type Hex } from "viem";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildExamples, bundlePage, freePort, killServers, listen, spawnServer, visit } from "./harness.js";
+import { buildExamples, bundlePage, closeByHand, freePort, killServers, listen, slowWallet, spawnServer, visit } from "./harness.js";
 
 const all = [
   ["chromium", () => chromium.launch({ channel: "chromium", ignoreDefaultArgs: ["--disable-popup-blocking"] })],
@@ -19,6 +19,7 @@ const engines = only ? all.filter(([n]) => only.includes(n)) : all;
 let siteUrl = "";
 let walletUrl = "";
 let app = { port: 0, close: () => {} };
+let slow = { port: 0, close: () => {} };
 let extension = "";
 const sent = new Map<string, Hex>();
 
@@ -63,6 +64,7 @@ beforeAll(async () => {
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(Array.isArray(asked) ? await Promise.all(asked.map(one)) : await one(asked)));
     });
   });
+  slow = await slowWallet();
   const [sitePort, walletPort] = [await freePort(), await freePort()];
   siteUrl = `http://localhost:${sitePort}`;
   walletUrl = `http://localhost:${walletPort}`;
@@ -72,6 +74,7 @@ beforeAll(async () => {
 afterAll(() => {
   killServers();
   app.close();
+  slow.close();
 });
 
 describe.each(engines)("%s", (name, launch) => {
@@ -81,9 +84,9 @@ describe.each(engines)("%s", (name, launch) => {
   beforeAll(async () => void (browser = await launch()));
   afterAll(async () => void (await browser.close()));
 
-  const open = async () => {
+  const open = async (wallet = `${walletUrl}/?mock=1`) => {
     await ctx?.close();
-    ({ ctx, page } = await visit(browser, `http://localhost:${app.port}/?wallet=${encodeURIComponent(`${walletUrl}/?mock=1`)}`));
+    ({ ctx, page } = await visit(browser, `http://localhost:${app.port}/?wallet=${encodeURIComponent(wallet)}`));
   };
   const result = async () => {
     await page.waitForFunction(() => document.getElementById("out")!.textContent !== "");
@@ -141,6 +144,20 @@ describe.each(engines)("%s", (name, launch) => {
     await p.waitForSelector("#ask:not([hidden])");
     await p.click("#reject");
     expect(await result()).toMatchObject({ code: 4001 });
+  });
+
+  it("a wallet closed while it sends a payment is not a rejection: viem gets its transaction, and the app's own node gets to send it", async () => {
+    await open(`http://localhost:${slow.port}/`);
+    const [p] = await Promise.all([ctx.waitForEvent("page"), page.click("#viem-connect")]);
+    await p.click("#approve");
+    const [address] = (await result()) as string[];
+    await page.click("#viem-send");
+    await p.waitForSelector("#ask:not([hidden])");
+    await p.click("#approve");
+    await p.waitForFunction(() => document.title === "sending");
+    await closeByHand(p);
+    const { hash } = await result();
+    expect(await recoverTransactionAddress({ serializedTransaction: sent.get(hash)! as never })).toBe(address);
   });
 
   it("an extension people already have signs in to a site that speaks BYOW, and is moved to the XRPL EVM first", async () => {

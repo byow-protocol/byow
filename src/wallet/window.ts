@@ -87,6 +87,9 @@ export function createWalletServer(options: WalletServerOptions): WalletServer {
     }
   };
 
+  /** Tells the site what is signed, if something is and the answer is not out yet. */
+  let lastWord: (() => void) | null = null;
+
   async function onMessage(ev: MessageEvent): Promise<void> {
     const opener = win.opener;
     if (!opener || !fromOpener(ev.source, opener)) return;
@@ -107,6 +110,8 @@ export function createWalletServer(options: WalletServerOptions): WalletServer {
     const origin = locked;
 
     let pending = false;
+    let told = false;
+    let mine: typeof lastWord = null;
     const out = await core.handle(ev.data, {
       origin,
       originProof: "browser",
@@ -117,9 +122,16 @@ export function createWalletServer(options: WalletServerOptions): WalletServer {
         pending = true;
         setStatus({ phase: "pending", origin, method });
       },
+      onSigned: (response) => {
+        lastWord = mine = () => {
+          told = true;
+          sendTo(opener, origin, response);
+        };
+      },
     });
+    if (lastWord === mine) lastWord = null; // another message's answer leaves this one's alone
     if (!out.response) return;
-    sendTo(opener, ev.origin, out.response);
+    if (!told) sendTo(opener, ev.origin, out.response);
 
     if (out.code === "site_not_allowed") {
       finished = true; // this document refuses this site for good
@@ -137,7 +149,11 @@ export function createWalletServer(options: WalletServerOptions): WalletServer {
   }
 
   const listener = (ev: Event) => void onMessage(ev as MessageEvent);
-  const onHide = () => abort.abort();
+  const onHide = () => {
+    abort.abort();
+    lastWord?.();
+    lastWord = null;
+  };
 
   return {
     manifest: core.manifest,
@@ -175,7 +191,7 @@ export function createWalletServer(options: WalletServerOptions): WalletServer {
       win.removeEventListener("pagehide", onHide);
       if (readyTimer) clearInterval(readyTimer);
       if (closeTimer) clearTimeout(closeTimer);
-      abort.abort();
+      onHide();
     },
   };
 }

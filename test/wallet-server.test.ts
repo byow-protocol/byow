@@ -280,6 +280,55 @@ describe("wallet server", () => {
     expect(b.win.close).toHaveBeenCalled();
   });
 
+  describe("closed while it is still working", () => {
+    const hide = (h: { win: EventTarget }) => h.win.dispatchEvent(new Event("pagehide"));
+
+    it("tells the site what is signed, once, and never answers the same request again", async () => {
+      let finish!: (v: unknown) => void;
+      const h = harness({ foo_bar: (_p, ctx) => (ctx.signed!({ tx: "signed", submitted: false }), new Promise((r) => (finish = r))) });
+      await h.post(req("a", "foo_bar"));
+      await h.post(req("i", "byow_info")); // another message's answer must not make it forget
+      await h.post(req("b", "foo_bar"));
+      expect(h.replies().map((r) => r.msg.id)).toEqual(["i", "b"]);
+      hide(h);
+      hide(h);
+      expect(h.replies().slice(2)).toEqual([{ target: "https://site.example", msg: { jsonrpc: "2.0", id: "a", result: { tx: "signed", submitted: false } } }]);
+      finish({ tx: "signed", submitted: true }); // the page came back, or took its time going
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.replies()).toHaveLength(3);
+      expect(h.server.status()).toMatchObject({ phase: "done", ok: true }); // the user is still shown how it ended
+    });
+
+    it("says `internal` when it cannot say what was sent, in the words every failure gets", async () => {
+      const h = harness({ foo_bar: (_p, ctx) => (ctx.signed!(), new Promise(() => {})) });
+      await h.post(req("a", "foo_bar"));
+      hide(h);
+      const crash = harness({ foo_bar: () => { throw new Error("x"); } });
+      await crash.post(req("a", "foo_bar"));
+      expect(h.replies()[0]!.msg).toEqual(crash.replies()[0]!.msg);
+      expect(h.codes()).toEqual([E.internal]);
+    });
+
+    it("says nothing when nothing is signed, and nothing more once it has answered", async () => {
+      const waiting = harness({ foo_bar: () => new Promise(() => {}) });
+      await waiting.post(req("a", "foo_bar"));
+      hide(waiting);
+      expect(waiting.replies()).toEqual([]);
+
+      const done = harness({ foo_bar: (_p, ctx) => (ctx.signed!(1), 2) });
+      await done.post(req("a", "foo_bar"));
+      hide(done);
+      expect(done.replies().map((r) => r.msg.result)).toEqual([2]);
+    });
+
+    it("stop() is the same as being closed", async () => {
+      const h = harness({ foo_bar: (_p, ctx) => (ctx.signed!("signed"), new Promise(() => {})) });
+      await h.post(req("a", "foo_bar"));
+      h.server.stop();
+      expect(h.replies().map((r) => r.msg.result)).toEqual(["signed"]);
+    });
+  });
+
   it("a refusal that did not spend the document does not close it", async () => {
     const h = harness({ foo_bar: () => { throw new ByowError("bad_params", "no"); } });
     await h.post(req("a", "foo_bar"));

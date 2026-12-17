@@ -220,6 +220,7 @@ export function xrplHandlers(o: XrplWalletOptions): HandlerSet {
     if (!willSubmit) return result;
     // The signed transaction goes back to the site whatever happens next: the same blob is the same transaction,
     // so the site can submit it again, and only the validated ledger says whether it landed.
+    ctx.signed?.(result);
     try {
       const r = await o.network.submit!(p.chain, signed.tx_blob);
       result.submitted = r.accepted === true;

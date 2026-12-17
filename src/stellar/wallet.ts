@@ -287,6 +287,7 @@ export function stellarHandlers(o: StellarWalletOptions): HandlerSet {
     if (!submit) return result;
     // The signed transaction goes back to the site whatever happens next: the network takes the same one only once, so the site
     // can submit it again, and only the ledger says whether it landed.
+    ctx.signed?.(result);
     try {
       result.submitted = (await o.network!.submit(p.chain, xdr)).accepted === true;
     } catch {

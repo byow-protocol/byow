@@ -47,6 +47,12 @@ export interface HandlerContext {
   link?: string;
   /** By link only: take the link for this window. False when another window of this wallet has it. assertWanted calls it. */
   claim?: () => boolean;
+  /**
+   * Call this once something is signed that can take effect by itself, with the answer as it stands, before anything that takes time
+   * (submitting it). If the wallet's window is closed in the meantime the site is told this. Told nothing, it takes the closed window for the
+   * user's no and asks again, and the user pays twice (SPEC 7.7). With no answer to give yet, call it with none: the site hears `internal`.
+   */
+  signed?: (answer?: unknown) => void;
 }
 
 /**
@@ -105,6 +111,8 @@ export interface Asker {
   spent?: boolean;
   /** Called when a request is about to reach a handler, i.e. the user may be about to see something. */
   onPending?: (method: string) => void;
+  /** Called with the answer as it stands, when a handler has signed something and goes on working. See HandlerContext.signed. */
+  onSigned?: (response: RpcResponse) => void;
 }
 
 export interface Outcome {
@@ -191,6 +199,7 @@ export function createWalletCore(options: WalletCoreOptions): WalletCore {
           ...(asker.expires === undefined ? {} : { expires: asker.expires }),
           ...(asker.link === undefined ? {} : { link: asker.link }),
           ...(asker.claim ? { claim: asker.claim } : {}),
+          signed: (answer) => asker.onSigned?.(answer === undefined ? rpcError(req.id, toWireError(undefined)) : rpcResult(req.id, answer)),
         });
         return { response: rpcResult(req.id, result), spent: true, method: req.method };
       } catch (e) {

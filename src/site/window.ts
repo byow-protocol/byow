@@ -80,6 +80,17 @@ const neverReady = (url: URL): ByowError =>
       "this site sends Cross-Origin-Opener-Policy: same-origin (use same-origin-allow-popups); or the window was closed.",
   );
 
+/** How long a window that is gone is still listened to: what it said while closing can arrive a few ms after we see it closed (measured). */
+const LAST_WORD_MS = 300;
+
+const shut = (win: Window): void => {
+  try {
+    win.close();
+  } catch {
+    /* already gone */
+  }
+};
+
 // The site has stopped listening, so the wallet window must not keep a live approve button: a user who approves
 // after this would sign something the site already reported as failed.
 const GIVE_UP = ["timeout", "invalid_response", "origin_mismatch", "wallet_not_allowed", "unsupported_version", "unsupported_method", "unsupported_chain", "unsupported_tx"];
@@ -156,13 +167,7 @@ export function windowCarrier(walletUrl: string | URL, options: WindowOptions = 
           const result = await chan.call(request.method, request.params, opts.requestTimeoutMs, true);
           return { result, info };
         } catch (e) {
-          if (e instanceof ByowError && GIVE_UP.includes(e.code)) {
-            try {
-              win.close();
-            } catch {
-              /* already gone */
-            }
-          }
+          if (e instanceof ByowError && GIVE_UP.includes(e.code)) shut(win);
           throw e;
         } finally {
           chan.dispose();
@@ -179,7 +184,6 @@ class Channel {
   private onReady: ((w: { origin: string; versions: string[] }) => void) | null = null;
   private onFatal: ((e: ByowError) => void) | null = null;
   private pending = new Map<string, (r: { ok: true; result: unknown } | { ok: false; error: ByowError }) => void>();
-  private closedTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     private readonly host: Window,
@@ -196,7 +200,6 @@ class Channel {
   dispose(): void {
     this.host.removeEventListener("message", this.onMessage);
     window.removeEventListener("message", this.onMessage);
-    if (this.closedTimer) clearInterval(this.closedTimer);
   }
 
   ready(timeoutMs: number): Promise<{ origin: string; versions: string[] }> {
@@ -229,37 +232,38 @@ class Channel {
     if (!origin) return Promise.reject(new ByowError("internal", "call before ready"));
     const id = newId();
     return new Promise((resolve, reject) => {
-      const t = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new ByowError("timeout", "The wallet did not answer in time."));
+      // The window is gone, or is told to go. A wallet that has signed something says so on its way out, and that is the answer: without it
+      // the site would report a payment that is being made as one that is not (SPEC 7.7).
+      let ending: ReturnType<typeof setTimeout> | undefined;
+      const end = (why: ByowError) => void (ending ??= setTimeout(() => this.pending.get(id)?.({ ok: false, error: why }), LAST_WORD_MS));
+      const late = setTimeout(() => {
+        shut(this.win); // nobody is waiting any more, so nobody may go on to approve
+        end(new ByowError("timeout", "The wallet did not answer in time."));
       }, timeoutMs);
+      // A user who closes the window has said no. Anything else (timeout, blocked) is not a "no".
+      const gone = interactive ? setInterval(() => this.win.closed && end(new ByowError("user_rejected", "The wallet window was closed.")), 300) : undefined;
       this.pending.set(id, (r) => {
-        clearTimeout(t);
+        this.pending.delete(id);
+        clearTimeout(late);
+        clearTimeout(ending);
+        clearInterval(gone);
         if (r.ok) resolve(r.result);
         else reject(r.error);
       });
-      // A user who closes the window has said no. Anything else (timeout, blocked) is not a "no".
-      if (interactive && !this.closedTimer) {
-        this.closedTimer = setInterval(() => {
-          if (this.win.closed && this.pending.has(id)) {
-            this.pending.delete(id);
-            clearTimeout(t);
-            reject(new ByowError("user_rejected", "The wallet window was closed."));
-          }
-        }, 300);
-      }
       this.win.postMessage(rpcRequest(id, method, params), origin);
     });
   }
 
   private onMessage = (ev: MessageEvent): void => {
-    if (ev.source !== this.win) return; // some other window, or a stale popup
+    // In WebKit and Firefox what a window says while it closes comes from no window (measured). It counts as an answer, below, and nothing
+    // else: the request's id is a secret between this page and the wallet.
+    if (ev.source !== this.win && ev.source !== null) return; // some other window, or a stale popup
     if (ev.origin === "null") return; // opaque origins have no identity to pin
     if (this.pinned && ev.origin !== this.pinned) return; // the popup navigated: not the wallet we pinned
 
     const msg = parseMessage(ev.data);
     if (msg.kind === "ready") {
-      if (this.pinned) return;
+      if (this.pinned || ev.source === null) return;
       if (!this.opts.allowCrossOriginRedirect && ev.origin !== this.url.origin) {
         this.onFatal?.(new ByowError("origin_mismatch", `The wallet redirected away from ${this.url.origin} to ${ev.origin}.`, { expected: this.url.origin, actual: ev.origin }));
         return;
@@ -275,7 +279,6 @@ class Channel {
     if (!this.pinned || (msg.kind !== "response" && msg.kind !== "malformed") || msg.id === undefined) return;
     const done = this.pending.get(msg.id);
     if (!done) return;
-    this.pending.delete(msg.id);
     // An answer that is too large or not JSON is still the answer. Waiting out the timeout would only hide why.
     if (msg.kind === "malformed") done({ ok: false, error: new ByowError("invalid_response", `The wallet's answer is not a valid message: ${msg.why}.`) });
     else if (msg.ok) done({ ok: true, result: msg.result });

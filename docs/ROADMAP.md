@@ -253,6 +253,10 @@ In the core, some of what it found had been there since 0.2's first day:
 - **The spec allowed an opener policy on wallet pages that cuts them off** in every engine. It had been written down as "unmeasured".
 - **The checker passed wallets that connect well and then sign nonsense.** It now approves one signature for every method that signs,
   each made so that it can do nothing.
+- **A wallet closed while it was sending a payment told the site that the user had refused.** The site SDK took every closed window for
+  a no, and the wallet kit said nothing on its way out, so a site would ask again and the user would pay twice. The spec
+  warned of exactly that a paragraph further on, about timeouts. Now the wallet says what it has signed as its window goes, and the site
+  waits for that (SPEC 7.7). A wallet that had met the problem on a wire of its own pointed here.
 
 **Left:** somebody trying to break the EVM family, as was done for the others; Bitcoin multisig and Stellar contract accounts cannot
 sign in; Stellar's contract authorization entries; a bridge to the Stellar and Bitcoin extensions people have (each has its own
@@ -260,7 +264,8 @@ interface, and neither chain has an EIP-6963); a real hardware wallet on any fam
 
 ## 5. Prove before anything freezes
 
-- Real Safari, mobile browsers and in-app browsers. Nothing has been measured on a phone.
+- Real Safari, mobile browsers and in-app browsers. Nothing has been measured on a phone, above all not what a wallet's tab still
+  says when a phone closes it (SPEC 7.7).
 - A real Ledger signs the sign-in transaction. If it refuses a zero fee or sequence, the expiry lock alone
   was refused on testnet (SPEC Appendix B), so the template can shed locks.
 - A native app claims `/.well-known/byow` as a universal link on iOS and Android.

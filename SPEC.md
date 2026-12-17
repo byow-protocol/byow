@@ -134,7 +134,7 @@ the SDK and never sent: `timeout`, `popup_blocked`, `invalid_wallet_url`, `inval
 `origin_mismatch`, `wallet_not_allowed`, `unsupported_version`.
 
 4001 is the number EIP-1193 uses for a user's refusal, on purpose. An adapter to an EVM library
-(`eip1193Provider`, 5.8) MUST map only `user_rejected` (and a wallet window the user closed) to 4001, and
+(`eip1193Provider`, 5.8) MUST map only `user_rejected` (a wallet window that was closed without a word is one, 7.7) to 4001, and
 `timeout`, `popup_blocked`, `busy` and `expired` to `-32002`: viem replaces the message of any 4001 with a canned "User rejected the request", so a blocked
 popup reported as 4001 makes a mined transaction look like a refusal.
 
@@ -678,6 +678,10 @@ redirected), the site MUST refuse by default (`origin_mismatch`), because a redi
 wallet would replace the one the user meant. A site MAY opt in to redirects and MUST then show the final
 origin.
 
+One message has no source to check. What a page says while it is closing comes from no window in WebKit and Firefox:
+`event.source` is null **[measured]**. The site MUST take such a message when it comes from the pinned origin and answers the
+request that is waiting, whose `id` only the wallet knows, and for nothing else.
+
 If the site is itself framed by a cross-origin page, `opener.top` is that embedder, which the wallet also
 accepts (7.2). Whoever speaks first locks the document, so an embedder can make the wallet ignore the real
 site (denial of service only). The wallet shows the origin that is actually asking, so the user is not misled.
@@ -710,14 +714,27 @@ instead of opening a new popup. A site with nothing more to ask MAY close it (`w
 
 Handshake timeout default 20 s (popup open to `byow_ready`). Request timeout default 5 min (a human is
 deciding). On handshake timeout the site SHOULD name the usual causes: COOP on the site, a URL that is not a
-BYOW wallet, or a closed window. If the popup is closed while a UI request is pending, the site SHOULD report
-`user_rejected`: the user closed it. A window that closes before it ever spoke is a `timeout`, reported when it
+BYOW wallet, or a closed window. A window that closes before it ever spoke is a `timeout`, reported when it
 closes and not twenty seconds later. An answer that carries the request's `id` and is otherwise malformed is the
 answer: the site reports `invalid_response` at once instead of waiting for a better one **[audit]**. Timeouts and
 blocked popups MUST NOT be reported as `user_rejected`.
 **[review]** When a site gives up on a request (timeout, invalid response, refusal) it MUST close the wallet
 window: otherwise a user who approves later signs something the site has already reported as failed, and a
 retry could pay twice.
+
+**A window closed while a UI request is pending is the user's no (`user_rejected`), unless the wallet says otherwise [audit].** Once
+the user has approved, a wallet signs, submits and then answers, and submitting takes as long as the network does. A site that hears "no"
+about a payment that is on its way asks again, and the user pays twice. So both sides have a part in it:
+
+- **A wallet that has signed something that can take effect, and has not answered yet, MUST answer when its window goes away**
+  (at `pagehide`): with the signed transaction, and `submitted` true only if the network has taken it by then. Otherwise the site
+  has to know that it may be the one to submit it. Where the wallet cannot say what was sent (a smart account with machinery of
+  its own) it answers `internal`. One request still gets one answer.
+- **A site MUST give that answer time to arrive** before it reports a closed window as `user_rejected`, and also when it closed the
+  window itself because it stopped waiting. It can see the window closed a few milliseconds before the message is there
+  **[measured]** (Appendix A). The reference SDK waits 300 ms.
+
+A window that closes without a word has signed nothing.
 
 ---
 
@@ -967,6 +984,7 @@ A wallet on the **window** carrier MUST also:
 | W12 | Accept requests only from its opener or the opener's ancestors; lock to the first origin; ignore all other origins silently (7.4) | yes |
 | W13 | Address every reply to the locked origin; never `"*"` except `byow_ready` | yes |
 | W14 | Allow one UI request per document (7.5); close itself after a rejection (~300 ms) and after a linger on success | yes |
+| W26 | Answer before the window goes away once something is signed that can take effect (7.7) | yes; a handler of one's own calls `ctx.signed` |
 
 A wallet on the **link** carrier MUST also:
 
@@ -1015,6 +1033,7 @@ On the **window** carrier, also:
 | S13 | Pin the wallet origin from `byow_ready`; refuse a redirect by default (7.4) | yes |
 | S14 | Not send `COOP: same-origin` on pages that open wallets | docs |
 | S15 | Close the wallet window when it gives up on a request (7.7) | yes |
+| S20 | Take a closed window for a "no" only once the wallet's last message has had time to arrive, and take that message though it has no source (7.4, 7.7) | yes |
 
 On the **link** carrier, also:
 
@@ -1137,7 +1156,8 @@ usage error; 3 the wallet URL was refused or could not be reached; 4 a browser i
 itself failed. A report is **advisory**: a wallet can serve a report it does not deserve. A site that wants
 assurance runs the checker itself or keeps an allow-list.
 
-**Not yet checked:** the link and page carriers. **Not machine-checkable:** that the approval screen tells
+**Not yet checked:** the link and page carriers, and whether a wallet still answers when its window is closed while it submits
+(W26). **Not machine-checkable:** that the approval screen tells
 the truth, how keys are stored, whether replies avoid `"*"` (the harness cannot observe a leak it is not the
 recipient of), whether error text leaks, and whether a wallet fills only what it may. Those need review. The
 wallet kit exists to make them the default instead of an audit item.
@@ -1187,6 +1207,7 @@ wallet (replies to `event.source` with `"*"`, no origin lock, auto-approves, tru
 | Mailbox hands the request back as the answer | Boxes are bound to their direction (8.4) |
 | Someone links to the site's return page with a forged answer | Accepted only for the request id the site sent, then verified by signature (8.5) |
 | A request is approved after the site gave up | The site closes the wallet window (7.7); a link carries an expiry, checked again after approval (8.6) |
+| **The wallet's window is closed while a payment is on its way**, and the site takes that for a no and asks again | The wallet says what it signed on its way out, and the site waits for that (7.7) |
 | Popup spam | One UI request per document; browsers rate-limit popups without a gesture |
 | Blind signing by a careless wallet | Kit default: render it or refuse it. Remaining risk: wallets that write their own handlers |
 | A page rewrites an extension wallet's code | Handlers run outside the page's world (section 9) |
@@ -1224,7 +1245,8 @@ transaction and the sign-in text.
 ## 19. Open questions
 
 1. **Real Safari, mobile browsers, in-app browsers.** Playwright's WebKit is not Safari. Nothing here has
-   been measured on a phone, and nothing has travelled between two devices.
+   been measured on a phone, and nothing has travelled between two devices. What a tab still says when a phone closes it (7.7)
+   is the first thing to measure there.
 2. **Hardware wallets.** Does a real Ledger sign the sign-in transaction? A device may refuse a zero fee or
    sequence. The expiry lock alone is refused by the network (Appendix B), so the template can shed locks if it must.
    On the other chains the sign-in is a plain message, which devices sign, but few of them do BIP-322 yet.
@@ -1268,6 +1290,13 @@ WebKit; `unsafe-none` and no header do not. On the site's page only `same-origin
 **Popup blockers, measured 2026-12-16** (`experiments/opener/blockers.mjs`, blockers on): after a real click, Chromium
 151 and Firefox 153 still let a page open a window 4.5 seconds later and block it at 7 seconds. Playwright's WebKit
 has no blocker to turn on, so this says nothing about Safari.
+
+**A closing window, measured 2026-12-16** (`experiments/opener/closing.mjs`). Whether it is closed by hand, by its own script or by
+the site, a wallet's page can still post to its opener from `beforeunload`, `pagehide`, `visibilitychange` and `unload`, and every one of
+those messages arrives in all three engines. From `pagehide` on, `event.source` is null in WebKit and Firefox. The site could see the
+window closed up to 4 ms before a message was there. `pagehide` is the event to build on, since Safari on iOS has no
+`beforeunload`; nothing here was measured on a phone. `test/e2e/closing.e2e.ts` closes a wallet that is submitting, for every
+family: before this was measured the site heard `user_rejected` each time, and now it gets the signed transaction.
 
 Two further results from building the prototype, both fixed in this repo and pinned by tests:
 

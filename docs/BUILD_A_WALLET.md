@@ -66,7 +66,7 @@ If your wallet cannot be clicked by a script (a passkey, a hardware device), use
 `--approve` and `--reject`: the checker opens the wallet in a visible browser and tells you what to click.
 It judges the answers the same way. Do not weaken a wallet or the checker to make it pass.
 
-## Three things to get right
+## Four things to get right
 
 - **What a signer returns.** Per family it gets: on the XRP Ledger a whole transaction to sign, and on every
   other chain 32 bytes the kit has hashed. EVM wants 65 bytes as hex (r, s, v), Stellar 64 bytes of ed25519, Bitcoin 64 bytes
@@ -78,6 +78,10 @@ It judges the answers the same way. Do not weaken a wallet or the checker to mak
   than an error. The kit turns a failure into a "Problem" on the review screen.
 - **One address per network.** A Bitcoin key has a different address on each kind of network: `getAccount(chain)` is told
   which.
+- **People close windows.** The kit's handlers say what they have signed before they submit it, so that a site hears of a payment
+  that is on its way even when the window is closed just then. If you write a handler of your own that goes on working after it
+  has signed something, call `ctx.signed(answer)` first. A site takes a window that closes without a word for the user's no and
+  asks again, and the user pays twice (SPEC 7.7).
 
 ## Other kinds of wallet
 

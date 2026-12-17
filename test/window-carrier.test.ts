@@ -115,6 +115,81 @@ describe("the window carrier, in-process", () => {
     await expect(site().request("test_echo", { chain: "test:1" })).rejects.toMatchObject({ code: "user_rejected" });
   });
 
+  describe("a window that closes while the wallet is still busy", () => {
+    /** Asks the real kit, in a wallet that signs what it is given here, or nothing, and then never hears from its network. */
+    const ask = async (signed: unknown[], o: object = {}): Promise<{ answer: Promise<unknown>; popup: Popup }> => {
+      let busy = false;
+      browser = fakeBrowser(kit({ test_echo: (_p, ctx) => ((busy = true), signed.length && ctx.signed!(...signed), new Promise(() => {})) }));
+      const answer = site(o).request("test_echo", { chain: "test:1" });
+      answer.catch(() => {});
+      if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(20);
+      else await vi.waitFor(() => expect(busy).toBe(true));
+      expect(busy).toBe(true);
+      return { answer, popup: browser.popups[0]! };
+    };
+
+    it("gives the site what was signed, though it comes from no window and after that window is gone", async () => {
+      const { answer, popup } = await ask([{ text: "signed" }]);
+      popup.close();
+      await expect(answer).resolves.toEqual({ text: "signed" });
+    });
+
+    it("waits a moment for it, because the site can see the window gone before the message is there", async () => {
+      vi.useFakeTimers();
+      try {
+        for (let ms = 0; ms < 300; ms += 2) { // the site looks every 300 ms, so one of these falls between the two
+          const { answer, popup } = await ask([{ text: "signed" }]);
+          await vi.advanceTimersByTimeAsync(ms);
+          popup.close();
+          await vi.advanceTimersByTimeAsync(1000);
+          await expect(answer, `closed after ${ms} ms`).resolves.toEqual({ text: "signed" });
+          browser!.restore();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("is not a no when something may be on its way that the wallet cannot name", async () => {
+      const { answer, popup } = await ask([undefined]);
+      popup.close();
+      await expect(answer).rejects.toMatchObject({ code: "internal" });
+    });
+
+    it("is the user's no when nothing was signed", async () => {
+      const { answer, popup } = await ask([]);
+      popup.close();
+      await expect(answer).rejects.toMatchObject({ code: "user_rejected" });
+    });
+
+    it("is heard too when it is the site that gives up waiting and closes it", async () => {
+      const signed = await ask([{ text: "signed" }], { requestTimeoutMs: 60 });
+      await expect(signed.answer).resolves.toEqual({ text: "signed" });
+      expect(signed.popup.closed).toBe(true);
+      browser!.restore();
+      const unsigned = await ask([], { requestTimeoutMs: 60 });
+      await expect(unsigned.answer).rejects.toMatchObject({ code: "timeout" });
+      expect(unsigned.popup.closed).toBe(true); // nobody may approve any more (SPEC 7.7)
+    });
+
+    it("takes nothing but that answer from a message that no window sent", async () => {
+      const unsent = (data: unknown, origin = WALLET) => window.dispatchEvent(Object.assign(new Event("message"), { data, origin, source: null }));
+      let id = "";
+      browser = fakeBrowser(page((req) => void (id = req.id)));
+      const answer = site().request("test_echo", { chain: "test:1" });
+      await vi.waitFor(() => expect(id).not.toBe(""));
+      unsent(rpcResult("somebody-else", { text: "another request's" }));
+      unsent(rpcResult(id, { text: "another origin's" }), "https://evil.example");
+      unsent(rpcResult(id, { text: "the wallet's own" }));
+      await expect(answer).resolves.toEqual({ text: "the wallet's own" });
+
+      // It cannot say ready either: that is what the wallet's origin is pinned by.
+      browser.restore();
+      browser = fakeBrowser(() => void setTimeout(() => unsent(readyMessage()), 0));
+      await expect(site({ handshakeTimeoutMs: 60 }).request("test_echo", { chain: "test:1" })).rejects.toMatchObject({ code: "timeout" });
+    });
+  });
+
   it("refuses a wallet that answers from another origin than the URL the user gave", async () => {
     browser = fakeBrowser(kit({ test_echo: () => ({}) }), { walletOrigin: "https://lookalike.example" });
     await expect(site().request("test_echo", { chain: "test:1" })).rejects.toMatchObject({ code: "origin_mismatch" });

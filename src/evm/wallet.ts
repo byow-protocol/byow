@@ -342,6 +342,7 @@ export function evmHandlers(o: EvmWalletOptions): HandlerSet {
     if (problem) throw problem;
 
     if (!full) {
+      ctx.signed?.(); // from here on it may be sent, and only the signer will know as what
       const { hash } = await o.signer.send!(p.chain, p.tx);
       if (!isHex(hash) || hash.length !== 66) throw new Error("the signer returned something that is not a hash");
       return { hash: hash.toLowerCase(), submitted: true };
@@ -353,6 +354,7 @@ export function evmHandlers(o: EvmWalletOptions): HandlerSet {
     if (!o.network.submit) return result;
     // The signed transaction goes back to the site whatever happens next: the same bytes are the same transaction, so
     // submitting them again is harmless, and only the chain says whether it landed.
+    ctx.signed?.(result);
     try {
       result.submitted = (await o.network.submit(p.chain, raw)).accepted === true;
     } catch {
