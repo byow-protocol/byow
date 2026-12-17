@@ -28,7 +28,7 @@ nothing a wallet says until a signature or the ledger confirms it.
 - **Sketched only:** `inbox`, a site endpoint for agents, the xrpl-connect bridge, multi-signing (SPEC 18).
 - **First production wallet:** a passkey web wallet has spoken BYOW since 2026-11-12, and passes
   `byow-check`'s 19 no-human checks of that time on all three engines. What it showed is in `docs/ROADMAP.md` §4a.
-- **Health (2026-12-16, `0.2.0`):** 905 unit tests; 71 browser tests on three engines, 1 skipped (Firefox cannot isolate the
+- **Health (2026-12-16, `0.2.1`):** 922 unit tests; 92 browser tests on three engines, 1 skipped (Firefox cannot isolate the
   opener); the toy wallet passes every check in four families on all three, and the naive one fails. EVM has had a correctness review
   and nobody has tried to break it; nobody outside the project has audited anything.
 
@@ -78,6 +78,10 @@ node scripts/build-logo.mjs                                      # redraws the l
   rest to a field beside it.
 - **Nothing that depends on the account is answered before the user has acted**, not even `internal` (SPEC 5). Problems go on the
   review screen first (`problemRow`).
+- **A closed window is a no only because a wallet speaks first** (SPEC 7.7). Between the approval and the answer a wallet signs and then
+  submits, and a site told "no" about a payment that is on its way asks again: the user pays twice. So a handler calls
+  `ctx.signed(answer)` after signing and before anything that takes time, the window server says it at `pagehide`, and the site SDK takes
+  that one message though it has no source, and waits for it. A new family has to do its part: `test/closing.test.ts` asks each.
 - **No signature may mean something else.** A sign-in for another site is refused by every method that signs (on Bitcoin a message
   is a transaction, so PSBTs too). On Bitcoin and the XRP Ledger a signature does not name its network: test keys are kept
   apart, or what could fit the real network is refused (SPEC 5.3, 5.10). On the XRP Ledger only two fields decide that, the
@@ -113,6 +117,11 @@ node scripts/build-logo.mjs                                      # redraws the l
   unmeasured.
 - On a wallet's page every `Cross-Origin-Opener-Policy` but `unsafe-none` cuts it off from the site, `same-origin-allow-popups`
   included (measured, SPEC 7.6).
+- A page that is being closed can still post to its opener, in all three engines and however it is closed. From `pagehide` on the message
+  has no source in WebKit and Firefox, and the site can see the window closed up to 4 ms before it arrives
+  (`experiments/opener/closing.mjs`). Unmeasured: a phone.
+- Playwright closes a window the way a person does only with `close({ runBeforeUnload: true })`, and its WebKit then ignores it on a page
+  that has no `beforeunload` listener. Plain `close()` tells the page nothing.
 - Playwright hides popup blockers: Chromium's headless shell has none and the full browser has it turned off by a default
   flag. `test/e2e/evm.e2e.ts` turns it on and proves that it is on.
 - A node answers a transaction it already has with an error, in words of its own. `sendRaw` asks for the transaction instead of
@@ -143,9 +152,9 @@ node scripts/build-logo.mjs                                      # redraws the l
   `npmjs.com/settings/shaneonchain/staged-packages` (the steps are in `release.yml`'s header). Ask only when both say they are
   ready: npm refuses an approval while it is still checking the upload, and the tap is spent. From the command line every
   approval, `dist-tag` and `deprecate` costs a tap of its own, and a login before them.
-- **No `-draft` in a version** (Shane, 2026-12-16: it puts people off). `0.2.0` says enough: in 0.x anything may change, and the
-  README says so in words. On npm, `0.2.0-draft.1` is deprecated (its `verifySignIn` took any key for any account), and `next` still
-  points at `draft.2`, which no document names any more.
+- **No `-draft` in a version** (Shane, 2026-12-16: it puts people off). A plain `0.2.1` says enough: in 0.x anything may change, and
+  the README says so in words. On npm, `0.2.0-draft.1` is deprecated (its `verifySignIn` took any key for any account), and `next` still
+  points at `draft.2`, which no document names any more. `0.2.0` was tagged and staged, and passed over for `0.2.1` before anyone had it.
 - Commits carry no AI attribution: no `Co-Authored-By: Claude` or `Claude-Session` lines.
 
 **The logo** (the bag chosen 2026-11-12; the label, the bag printed with the name, December 2026)
