@@ -28,7 +28,7 @@ nothing a wallet says until a signature or the ledger confirms it.
 - **Sketched only:** `inbox`, a site endpoint for agents, the xrpl-connect bridge, multi-signing (SPEC 18).
 - **First production wallet:** a passkey web wallet has spoken BYOW since 2026-11-12, and passes
   `byow-check`'s 19 no-human checks of that time on all three engines. What it showed is in `docs/ROADMAP.md` §4a.
-- **Health (2026-12-16, `0.2.2`):** 930 unit tests; 96 browser tests on three engines, 1 skipped (Firefox cannot isolate the
+- **Health (2026-12-17, `0.2.3`):** 930 unit tests; 96 browser tests on three engines, 1 skipped (Firefox cannot isolate the
   opener); the toy wallet passes every check in four families on all three, and the naive one fails. EVM has had a correctness review
   and nobody has tried to break it; nobody outside the project has audited anything.
 
@@ -154,9 +154,14 @@ node scripts/build-logo.mjs                                      # redraws the l
   `npmjs.com/settings/shaneonchain/staged-packages` (the steps are in `release.yml`'s header). Ask only when both say they are
   ready: npm refuses an approval while it is still checking the upload, and the tap is spent. From the command line every
   approval, `dist-tag` and `deprecate` costs a tap of its own, and a login before them.
+- **Nothing waits on the approval page but the release.** A staged version that is passed over is rejected at once (one tap, as a
+  batch), before the next one is staged: approved later it becomes `latest`, whatever its number. On 2026-12-17 the two `0.2.0`
+  uploads, left there for a day, were approved by mistake seconds after `0.2.2`, and for half an hour `npm i` gave `0.2.0`. `0.2.3`
+  is `0.2.2`'s code again, released to take `latest` back. Chrome has to be signed in to npm as `shaneonchain`: a release of another
+  project from another account leaves it signed in as that one.
 - **No `-draft` in a version** (Shane, 2026-12-16: it puts people off). A plain `0.2.1` says enough: in 0.x anything may change, and
   the README says so in words. On npm, `0.2.0-draft.1` is deprecated (its `verifySignIn` took any key for any account), and `next` still
-  points at `draft.2`, which no document names any more. `0.2.0` was tagged and staged, and passed over for `0.2.1` before anyone had it.
+  points at `draft.2`, which no document names any more. `0.2.0` is on npm by the mistake above, with the faults `0.2.1` and `0.2.2` fixed: nothing points at it.
 - Commits carry no AI attribution: no `Co-Authored-By: Claude` or `Claude-Session` lines.
 
 **The logo** (the bag chosen 2026-11-12; the label, the bag printed with the name, December 2026)

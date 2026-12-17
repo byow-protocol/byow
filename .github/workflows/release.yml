@@ -10,6 +10,8 @@
 # To approve: npmjs.com, account settings, Staged Packages. "Add to batch" on both and "Approve (2)" is one
 # passkey for the two; where npm does not offer batches yet, approve each. npm checks an upload for a minute or
 # two first and refuses an approval until then. The SHASUMs on that page must be the ones this run printed.
+# Reject, at once, a staged version that will not be published: approved later it becomes `latest`, whatever its
+# number. That page should never list anything but the release in hand.
 #
 # The trust is set up once per package, by a maintainer who is logged in to npm:
 #   npx npm@12.2.3 trust github <package> --file release.yml --repo byow-protocol/byow --env release --allow-stage-publish
