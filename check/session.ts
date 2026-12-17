@@ -122,22 +122,45 @@ export class Session {
     return { ready: true, res: (await this.wait({ id }, ms))?.data ?? null };
   }
 
-  /** Click the first visible match for `selector` in a wallet window. */
+  /** Press the first visible match for `selector` in a wallet window, if there is one. */
+  private async press(selector: string, timeout?: number): Promise<boolean> {
+    for (const p of this.popups) {
+      let pressing = false;
+      try {
+        const button = p.locator(selector).filter({ visible: true }).first();
+        if (new URL(p.url()).origin !== this.walletUrl.origin || !(await button.isVisible())) continue;
+        pressing = true;
+        await button.click(timeout === undefined ? {} : { timeout });
+        return true;
+      } catch {
+        // A wallet may close its window the moment it is pressed, and in Firefox Playwright then throws. The press did land.
+        if (pressing && p.isClosed()) return true;
+        /* otherwise the page is navigating */
+      }
+    }
+    return false;
+  }
+
+  /** Press the first visible match for `selector` in a wallet window, as soon as there is one. */
   async clickInWallet(selector: string): Promise<boolean> {
     for (let i = 0; i < 60; i++) {
-      for (const p of this.popups) {
-        try {
-          if (new URL(p.url()).origin === this.walletUrl.origin && (await p.locator(selector).first().isVisible())) {
-            await p.locator(selector).first().click();
-            return true;
-          }
-        } catch {
-          /* page navigating */
-        }
-      }
+      if (await this.press(selector)) return true;
       await new Promise((r) => setTimeout(r, 150));
     }
     return false;
+  }
+
+  /**
+   * Wait for the answer to something that has been approved. Some wallets take more than one press (unlock, then share): while there is no
+   * answer, whatever matches is pressed again, no more often than a person would.
+   */
+  async waitApproving(selector: string, spec: object, ms: number): Promise<Reply | null> {
+    const until = Date.now() + ms;
+    for (;;) {
+      const reply = await this.wait(spec, Math.max(0, Math.min(1000, until - Date.now())));
+      if (reply || Date.now() >= until) return reply;
+      await this.press(selector, 1000);
+    }
   }
 
   /** Run the origin-lock probe: load a second origin into the very iframe that opened the wallet and see what it hears back. */

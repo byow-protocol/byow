@@ -23,7 +23,7 @@ of [SPEC.md](https://github.com/byow-protocol/byow/blob/main/SPEC.md) that says 
 
 | Flag | |
 |---|---|
-| `--approve <css> --reject <css>` | Level 2 by clicking the wallet's own buttons. |
+| `--approve <css> --reject <css>` | Level 2 by clicking the wallet's own buttons. If approving takes more than one, name them all (from 0.2.2): `--approve '#unlock, #approve'`. |
 | `--manual` | Level 2 by a person: a visible browser opens the wallet and the checker says what to click. For passkey and hardware wallets. It never relaxes a check. |
 | `--browser chromium\|webkit\|firefox\|all` | Default chromium. `all` runs the three and summarises each. |
 | `--headed` | Show the browser for levels 0 and 1 as well. |

@@ -28,7 +28,7 @@ nothing a wallet says until a signature or the ledger confirms it.
 - **Sketched only:** `inbox`, a site endpoint for agents, the xrpl-connect bridge, multi-signing (SPEC 18).
 - **First production wallet:** a passkey web wallet has spoken BYOW since 2026-11-12, and passes
   `byow-check`'s 19 no-human checks of that time on all three engines. What it showed is in `docs/ROADMAP.md` §4a.
-- **Health (2026-12-16, `0.2.1`):** 922 unit tests; 92 browser tests on three engines, 1 skipped (Firefox cannot isolate the
+- **Health (2026-12-16, `0.2.1`):** 922 unit tests; 93 browser tests on three engines, 1 skipped (Firefox cannot isolate the
   opener); the toy wallet passes every check in four families on all three, and the naive one fails. EVM has had a correctness review
   and nobody has tried to break it; nobody outside the project has audited anything.
 

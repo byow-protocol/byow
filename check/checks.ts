@@ -359,7 +359,7 @@ const CHECKS: Check[] = [
         if (i.mode === "auto") {
           if (!(await c.s.clickInWallet(i.approve))) return noButton("--approve", i.approve);
         } else i.say(`Approve the sign-in in the wallet window${offered(c).length > 1 ? ` (${f.chain})` : ""}.`);
-        const r = (await c.s.wait({ id: "p1" }, i.mode === "auto" ? 6000 : MANUAL_WAIT_MS))?.data;
+        const r = (i.mode === "auto" ? await c.s.waitApproving(i.approve, { id: "p1" }, 6000) : await c.s.wait({ id: "p1" }, MANUAL_WAIT_MS))?.data;
         if (!r && i.mode === "manual") return ["fail", "no answer within 5 minutes"];
         if (errCode(r) !== "(ok)") return ["fail", `got ${errCode(r)}${i.mode === "manual" && errCode(r) === "user_rejected" ? " (the request was rejected or the window closed)" : ""}`];
         const v = await f.verify(r.result, { origin: c.s.topOrigin, chain: f.chain, challenge, ...(c.rpc === undefined ? {} : { rpc: c.rpc }) });
@@ -386,7 +386,7 @@ const CHECKS: Check[] = [
             if (i.mode === "auto") {
               if (!(await c.s.clickInWallet(i.approve))) return noButton("--approve", i.approve);
             } else i.say(`Approve the request in the wallet window (${h.method} on ${f.chain}). Signed, it can do nothing.`);
-            const r = (await c.s.wait({ id: "g1" }, i.mode === "auto" ? 8000 : MANUAL_WAIT_MS))?.data;
+            const r = (i.mode === "auto" ? await c.s.waitApproving(i.approve, { id: "g1" }, 8000) : await c.s.wait({ id: "g1" }, MANUAL_WAIT_MS))?.data;
             if (errCode(r) === "unsupported_tx") return would.push(h.method), ["pass", "refused"]; // what a wallet signs is its own business
             if (errCode(r) !== "(ok)") return ["fail", `got ${errCode(r)} after it was approved`];
             try {

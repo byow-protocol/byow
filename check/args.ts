@@ -40,6 +40,7 @@ Examples
 
 Options
   --approve <css>   the wallet's Approve button   (level 2, automatic; needs --reject)
+                    if it takes several, all of them: '#unlock, #approve'
   --reject <css>    the wallet's Reject button    (level 2, automatic; needs --approve)
   --manual          level 2 with a person: a visible browser opens the wallet and this
                     tells you what to click. For passkey and hardware wallets.

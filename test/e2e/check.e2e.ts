@@ -77,6 +77,29 @@ describe("byow-check", () => {
     });
   }
 
+  it("passes a wallet that takes two presses to say yes, and is gone the moment it is told no, on every engine", async () => {
+    // The toy wallet with a step before its own, and a Reject button that closes the window in the click itself. In Firefox Playwright throws
+    // from such a click, and the checker used to say that there was no button.
+    const dir = path.join(root, "examples/toy-wallet");
+    const twice = `<button id="unlock" hidden>Unlock</button><script>
+      const [asked, unlock, approve] = ["ask", "unlock", "approve"].map((id) => document.getElementById(id));
+      new MutationObserver(() => void (asked.hidden || ((approve.hidden = true), (unlock.hidden = false)))).observe(asked, { attributes: true, attributeFilter: ["hidden"] });
+      unlock.onclick = () => ((unlock.hidden = true), setTimeout(() => (approve.hidden = false), 300));
+      document.getElementById("reject").addEventListener("click", () => window.close());
+    </script>`;
+    const wallet = await listen((req, res) => {
+      const { pathname } = new URL(req.url ?? "/", "http://x");
+      const file = path.join(dir, pathname === "/" ? "index.html" : pathname.slice(1));
+      if (!file.startsWith(dir) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return void res.writeHead(404).end();
+      const html = file.endsWith(".html");
+      res.writeHead(200, { "content-type": html ? "text/html; charset=utf-8" : "text/javascript" }).end(html ? fs.readFileSync(file, "utf8").replace("</body>", `${twice}</body>`) : fs.readFileSync(file));
+    });
+    closers.push(wallet.close);
+    const { code, json } = await run(`http://localhost:${wallet.port}/?mock=1`, ["--approve", "#approve, #unlock", "--reject", "#reject", "--browser", "all"]);
+    expect(json!.runs.flatMap((r) => r.results.filter((x) => x.status !== "pass").map((x) => `${r.engine} ${x.id}: ${x.detail}`))).toEqual([]);
+    expect(code).toBe(0);
+  });
+
   it("runs every engine under --browser all and says how each did", async () => {
     const { code, json } = await run(toy, ["--approve", "#approve", "--reject", "#reject", "--browser", "all"]);
     expect(json!.runs.map((r) => r.engine)).toEqual(["chromium", "webkit", "firefox"]);

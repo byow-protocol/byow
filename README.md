@@ -298,7 +298,7 @@ cuts the window the site talks through. So an unreachable wallet fails in a seco
 
 | Option | |
 |---|---|
-| `--approve <css> --reject <css>` | Level 2 by clicking the wallet's own buttons. |
+| `--approve <css> --reject <css>` | Level 2 by clicking the wallet's own buttons. If approving takes more than one, name them all (from 0.2.2): `--approve '#unlock, #approve'`. |
 | `--manual` | Level 2 by a person: a visible browser opens the wallet and the checker says what to click. For passkey and hardware wallets. Never relaxes a check. |
 | `--browser chromium\|webkit\|firefox\|all` | Default chromium. `all` runs the three and summarises each. |
 | `--rpc <url>` | An EVM node, for the sign-in of a wallet whose account is a contract. |
