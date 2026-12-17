@@ -156,7 +156,7 @@ node scripts/build-logo.mjs                                      # redraws the l
   approval, `dist-tag` and `deprecate` costs a tap of its own, and a login before them.
 - **Nothing waits on the approval page but the release.** A staged version that is passed over is rejected at once (one tap, as a
   batch), before the next one is staged: approved later it becomes `latest`, whatever its number. On 2026-12-17 the two `0.2.0`
-  uploads, left there for a day, were approved by mistake seconds after `0.2.2`, and for half an hour `npm i` gave `0.2.0`. `0.2.3`
+  uploads, left there for a day, were approved by mistake seconds after `0.2.2`, and for an hour and a half `npm i` gave `0.2.0`. `0.2.3`
   is `0.2.2`'s code again, released to take `latest` back. Chrome has to be signed in to npm as `shaneonchain`: a release of another
   project from another account leaves it signed in as that one.
 - **No `-draft` in a version** (Shane, 2026-12-16: it puts people off). A plain `0.2.1` says enough: in 0.x anything may change, and
